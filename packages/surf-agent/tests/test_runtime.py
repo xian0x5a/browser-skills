@@ -142,6 +142,7 @@ class RuntimeTests(unittest.TestCase):
                 "--name=surf-agent-test",
                 "--disable-features=OptimizationGuideModelExecution",
                 "--disable-sync",
+                "--allow-browser-signin=false",
                 "https://x.test",
             ],
         )

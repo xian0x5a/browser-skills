@@ -19,6 +19,14 @@ ON_DEVICE_MODEL_FEATURE = "OptimizationGuideModelExecution"
 # ephemeral contexts, so Surf adds it itself; the manual open_profile() window, which
 # gets no Patchright flags, needs it as well.
 DISABLE_SYNC_ARG = "--disable-sync"
+# Browser sign-in links the profile to a Google account: signing in to a Google site
+# in the Surf window offers to sign Chrome in too; accepting stores the account's
+# credential in the profile, and Chrome then reconciles that account against the
+# Google cookies it holds, a suspected cause of imported Google cookies signing the
+# source Chrome out.
+# The switch is undocumented, so tests/test_patchright_launch_contract.py checks that
+# Chrome still honours it.
+DISALLOW_BROWSER_SIGNIN_ARG = "--allow-browser-signin=false"
 # The stub exits at once; a slow answer means Patchright never started it.
 CAPTURE_TIMEOUT_MS = 10_000
 
@@ -26,10 +34,10 @@ CAPTURE_TIMEOUT_MS = 10_000
 def profile_launch_args(args: list[str], *, disk_cache_dir: Path | None) -> list[str]:
     """Chrome flags every launch of Surf's profile needs, automated or opened by hand.
 
-    They keep the profile out of Chrome sync, stop the on-device model download and,
-    given a directory, move the HTTP cache there. Chrome keeps the HTTP cache and Code
-    Cache under <disk_cache_dir>/<profile name>/. Service Worker storage stays in the
-    profile: it is site data, not a cache.
+    They keep the profile out of Chrome sync and browser sign-in, stop the on-device
+    model download and, given a directory, move the HTTP cache there. Chrome keeps the
+    HTTP cache and Code Cache under <disk_cache_dir>/<profile name>/. Service Worker
+    storage stays in the profile: it is site data, not a cache.
     """
     # Chrome reads only the last --disable-features, so extend Patchright's own one.
     has_disable_features = any(arg.startswith(DISABLE_FEATURES_PREFIX) for arg in args)
@@ -39,8 +47,9 @@ def profile_launch_args(args: list[str], *, disk_cache_dir: Path | None) -> list
     ]
     if not has_disable_features:
         merged.append(DISABLE_FEATURES_PREFIX + ON_DEVICE_MODEL_FEATURE)
-    if DISABLE_SYNC_ARG not in merged:
-        merged.append(DISABLE_SYNC_ARG)
+    for google_account_arg in (DISABLE_SYNC_ARG, DISALLOW_BROWSER_SIGNIN_ARG):
+        if google_account_arg not in merged:
+            merged.append(google_account_arg)
     if disk_cache_dir is not None:
         merged.append(f"--disk-cache-dir={disk_cache_dir}")
     return merged

@@ -120,6 +120,7 @@ def test_patchright_launch_is_windowless_with_patchrights_own_flags(monkeypatch,
             "--class=surf-agent",
             "--name=surf-agent",
             "--no-startup-window",
+            "--allow-browser-signin=false",
             f"--disk-cache-dir={tmp_path / 'cache'}",
         ],
     }

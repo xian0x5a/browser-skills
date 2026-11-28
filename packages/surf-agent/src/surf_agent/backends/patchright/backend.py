@@ -13,7 +13,7 @@ from ..local_bridge import LocalBridgeBackend, LocalBridgeClient, stable_local_p
 from ..bridge_common import bridge_health_payload
 from .constants import CONTEXT_RESTART_REQUIRED
 from .last_session import forget_last_session
-from .launch_args import keep_disposable_data_out_of_profile
+from .launch_args import profile_launch_args
 
 # Patchright ships with surf-agent; what a fresh host most often lacks is Chrome,
 # which automation launches through Patchright's `chrome` channel.
@@ -112,7 +112,7 @@ class PatchrightBackend(LocalBridgeBackend):
             forget_last_session(profile_path)
             command = [
                 *shlex.split(self.agent.chrome_bin),
-                *keep_disposable_data_out_of_profile(
+                *profile_launch_args(
                     [f"--class={app_id}", f"--user-data-dir={profile_path}", "--new-window", f"--name={app_id}"],
                     disk_cache_dir=disk_cache_dir,
                 ),

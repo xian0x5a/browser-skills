@@ -27,6 +27,8 @@ Response capture (`thread.responses()`) listens on the browser context, so a thr
 
 Chrome-extension behavior depends on the installed browser and profile; verify [1Password setup](1password-setup.md) with a live check rather than assuming extension compatibility.
 
+Every launch Surf makes, automated or `Browser().open_profile()`, passes `--disable-sync`, so a profile signed in to Chrome still exchanges no extensions, settings, passwords or history with the Google account. Signing in to Google sites still works: that uses cookies, not sync. What an earlier sync brought in stays until removed by hand.
+
 ## Cookies and shutdown
 
 [Cookie import](cookie-import.md) refreshes configured login state only before starting an inactive profile. Patchright excludes its `--password-store=basic` and `--use-mock-keychain` defaults so imported cookies decrypt with Chrome's real OS password store (Linux) or Keychain (macOS).

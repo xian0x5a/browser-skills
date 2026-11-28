@@ -19,7 +19,7 @@ from ...constants import DEFAULT_PATCHRIGHT_APP_ID, DEFAULT_WAIT_TIMEOUT_MS, PAT
 from ...errors import ErrorCode
 from ...snapshots import input_value_lines, mask_input_values
 from .constants import CONTEXT_RESTART_REQUIRED
-from .launch_args import STARTUP_PAGE_ARG, capture_default_args, keep_disposable_data_out_of_profile
+from .launch_args import STARTUP_PAGE_ARG, capture_default_args, profile_launch_args
 from .last_session import forget_last_session
 from .network_capture import NetworkCapture
 from .saved_zoom import clear_saved_zoom
@@ -292,7 +292,7 @@ class PatchrightRuntime:
                 channel="chrome",
                 ignore_default_args=True,
                 timeout=LAUNCH_TIMEOUT_MS,
-                args=keep_disposable_data_out_of_profile(
+                args=profile_launch_args(
                     [*chrome_args, *launch_args, NO_STARTUP_WINDOW_ARG], disk_cache_dir=self.disk_cache_dir
                 ),
             )

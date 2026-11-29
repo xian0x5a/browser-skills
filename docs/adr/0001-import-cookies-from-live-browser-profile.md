@@ -25,3 +25,14 @@ The exclusion covers allowlists too, because the harm comes from the cookies, no
 macOS is supported with the same verbatim row copy: Chrome keeps one cookie key per app in the Keychain item `Chrome Safe Storage`, and Surf's destination is the same signed Chrome app, so it reads that key. Windows is unsupported: a running Chrome holds its Cookies database under a mandatory Windows file lock, so the online backup this design relies on cannot read it without closing the source browser.
 
 Verified on macOS 27 with Chrome 153: an imported GitHub session authenticates in Surf. Two macOS differences follow. Chrome writes no `os_crypt` to `Local State`, so absent metadata is compared like any other value and matches only absence. macOS also denies Chrome's data directory to other apps, so the app running Surf needs a one-time permission to access other apps' data. A Chrome launched from an SSH session cannot read the locked Keychain and drops the imported rows, so verification must run in the logged-in desktop session.
+
+## Amendment: Surf mirrors the source
+
+Cookie import is a one-way sync: the source is authoritative, and at each launch a source cookie replaces Surf's cookie of the same identity unconditionally. A login made only inside Surf can therefore be overwritten when the source holds same-named cookies for that site. A site Surf should own goes in `exclude_domains`, which subtracts from either scope form.
+
+Merge rules that let Surf's cookies win were considered and rejected:
+
+- Newer wins, by `last_update_utc`, per cookie: a signed-out visit in Surf makes its guest cookies newer than the source's login cookies, which sites set once, so Surf stays signed out; deciding per cookie can also pair cookies from two sessions on one site.
+- A three-way merge against a record of the last import: when both browsers rewrote a cookie, the cookie data cannot tell a login from a guest session, so conflicts still need an arbitrary winner, and the record adds per-cookie state.
+- Marking the sites Surf signed in to and skipping them at import: depends on the agent remembering to mark each login.
+- Importing only on demand instead of at launch: depends on the agent noticing it is signed out, which agents miss on pages that show part of their content signed out, and each import restarts the browser, which open threads block.

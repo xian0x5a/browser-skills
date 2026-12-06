@@ -12,6 +12,8 @@ from threading import Thread
 
 import pytest
 
+from surf_agent.backends.bridge_common import BridgeCodedError
+from surf_agent.errors import ErrorCode
 from test_patchright_screenshot_zoom import fails_if_still_running_after, launch  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -29,8 +31,13 @@ PAGES = {
 <button id="prompt" onclick="document.body.dataset.seen = JSON.stringify(prompt('Your name?', 'Ada'))">prompt</button>
 <button id="later" onclick="setTimeout(() => alert('too late'), 300)">later</button>
 <button id="flood" onclick="for (let i = 0; i < %(flood)d; i++) alert('n' + i)">flood</button>
+<button id="overwrite" onclick="setTimeout(() => { if (confirm('Overwrite?')) document.title = 'Saved' }, 200)">overwrite</button>
+<button id="silent" onclick="alert('')">silent</button>
+<button id="signin" onclick="window.open('/login.html', 'login', 'popup,width=400,height=400')">sign in</button>
 <a id="missing" href="/missing.html">missing</a>
 <a id="fine" href="/plain.html">fine</a>""" % {"flood": DIALOG_FLOOD_SIZE},
+    "/login.html": """<title>Login</title>
+<button id="expire" onclick="alert('Expired'); window.close()">expire</button>""",
     "/plain.html": "<title>Plain</title>plain",
 }
 
@@ -160,3 +167,34 @@ def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):  
         lines = output.strip().splitlines()
         assert sum(line.startswith("dialog alert") for line in lines) == REPORTED_PER_PAGE
         assert lines[-1] == f"{DIALOG_FLOOD_SIZE - REPORTED_PER_PAGE} more page events not shown"
+
+
+def test_a_failed_action_reports_its_page_events_in_the_error(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "failed wait"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#overwrite")
+        with pytest.raises(BridgeCodedError) as failure:
+            runtime.call("wait-for", {"thread": "app", "text": "Saved", "timeoutMs": 1500})
+        assert failure.value.code == ErrorCode.WAIT_TIMEOUT
+        assert 'dialog confirm "Overwrite?": dismissed' in str(failure.value)
+
+
+def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "self-closing popup"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#signin")
+        try:
+            reported = runtime.call("click", {"thread": "app/1", "uid": "#expire"})
+        except BridgeCodedError as failure:
+            assert failure.code == ErrorCode.PAGE_CLOSED
+            reported = str(failure)
+        assert 'dialog alert "Expired": dismissed' in reported
+
+
+def test_a_dialog_with_an_empty_message_is_still_quoted(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "empty alert"):
+        open_dialogs_page(runtime, site)
+        assert 'dialog alert "": dismissed' in click(runtime, "#silent")

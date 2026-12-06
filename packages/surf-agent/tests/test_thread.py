@@ -751,3 +751,57 @@ def test_accept_dialogs_rejects_a_non_string_prompt_text(monkeypatch: pytest.Mon
     with pytest.raises(TypeError):
         with Thread("research").accept_dialogs(prompt_text=prompt_text):
             pass
+
+
+def test_accept_dialogs_blocks_of_two_python_threads_do_not_end_or_leak_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    client = stub_local_backend(monkeypatch)
+    handle = Thread("research")
+    # Each step waits for the previous one: T1 enters, T2 enters, T1 exits, T2 exits.
+    steps = [threading.Event() for _ in range(4)]
+    outside_while_t1_inside: list[dict[str, object]] = []
+
+    def t1() -> None:
+        with handle.accept_dialogs():
+            steps[0].set()
+            steps[1].wait(5)
+            handle.click("@t1-inside")
+        steps[2].set()
+        steps[3].wait(5)
+        handle.click("@t1-after")
+
+    def t2() -> None:
+        steps[0].wait(5)
+        with handle.accept_dialogs():
+            steps[1].set()
+            steps[2].wait(5)
+            handle.click("@t2-inside")
+        handle.click("@t2-after")
+        steps[3].set()
+
+    workers = [threading.Thread(target=t1), threading.Thread(target=t2)]
+    for worker in workers:
+        worker.start()
+    steps[1].wait(5)
+    # The main thread is outside any block while both others are inside theirs.
+    handle.click("@outside")
+    for worker in workers:
+        worker.join(10)
+
+    carried = {args["uid"]: "accept_dialogs" in args for _name, args in client.calls}
+    assert carried == {
+        "@outside": False,
+        "@t1-inside": True,
+        "@t2-inside": True,
+        "@t1-after": False,
+        "@t2-after": False,
+    }
+
+
+def test_action_output_is_split_only_on_newlines(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    stub_local_backend(monkeypatch, 'click ok\ndialog alert "a\u2028b": dismissed\n')
+
+    Thread("research").click("@button")
+
+    assert capsys.readouterr().err == 'Thread("research"): dialog alert "a\u2028b": dismissed\n'

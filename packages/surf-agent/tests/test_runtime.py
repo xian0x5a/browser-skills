@@ -168,9 +168,6 @@ class RuntimeTests(unittest.TestCase):
             def goto(self, url, wait_until=None):
                 self.url = url
 
-            def wait_for_load_state(self, state=None):
-                pass
-
         class FakeSession:
             def on(self, event, handler):
                 pass
@@ -316,9 +313,6 @@ class RuntimeTests(unittest.TestCase):
                 self.goto_calls.append(url)
                 self.url = url
 
-            def wait_for_load_state(self, state=None):
-                pass
-
         class FakeSession:
             def on(self, event, handler):
                 pass
@@ -406,9 +400,6 @@ class RuntimeTests(unittest.TestCase):
 
             def goto(self, url, wait_until=None):
                 self.url = url
-
-            def wait_for_load_state(self, state=None):
-                pass
 
         class FakeSession:
             def on(self, event, handler):
@@ -580,9 +571,6 @@ class RuntimeTests(unittest.TestCase):
 
             def goto(self, url, wait_until=None):
                 self.url = url
-
-            def wait_for_load_state(self, state=None):
-                pass
 
             def locator(self, selector):
                 if selector == "aria-ref=e2":

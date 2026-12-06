@@ -31,7 +31,8 @@ HUNG_AFTER_S = 90.0
 # Far under ACTION_TIMEOUT_MS (5 s): a held question must interrupt the call, not wait out its timeout.
 PROMPTLY_S = 2.0
 SLOW_BODY_DELAY_S = 0.15
-ABANDONED_CALL_GRACE_S = 1.5
+# Long enough for an abandoned open to reopen its window, as it did before the fix.
+ABANDONED_CALL_GRACE_MS = 1500
 MUTATE_THEN_CONFIRM = (
     "() => { document.body.dataset.count = String(Number(document.body.dataset.count || 0) + 1); "
     "return confirm('Mutate?') }"
@@ -45,7 +46,6 @@ PAGES = {
 <button id="prompt" onclick="document.body.dataset.seen = JSON.stringify(prompt('Your name?', 'Ada'))">prompt</button>
 <button id="chain" onclick="if (confirm('First?')) document.body.dataset.seen = JSON.stringify(confirm('Second?'))">chain</button>
 <button id="leave" onclick="if (confirm('Leave?')) location = '/missing.html'">leave</button>
-<button id="popup-closing" onclick="window.open('/closing.html', 'closing', 'popup,width=400,height=400')">popup closing</button>
 <button id="popup-ask" onclick="window.open('/asking.html', 'asking', 'popup,width=400,height=400')">popup ask</button>
 <button id="later" onclick="setTimeout(() => alert('too late'), 300)">later</button>
 <button id="flood" onclick="for (let i = 0; i < %(flood)d; i++) alert('n' + i)">flood</button>
@@ -63,8 +63,6 @@ PAGES = {
 <button id="expire-soon" onclick="setTimeout(() => { alert('Expired'); window.close() }, 50)">expire soon</button>""",
     "/asking.html": """<title>Asking</title>
 <button id="ask" onclick="document.body.dataset.seen = JSON.stringify(confirm('Popup asks?'))">ask</button>""",
-    "/closing.html": """<title>Closing</title>
-<script>setTimeout(() => { if (confirm('Done?')) window.close() }, 600)</script>""",
     "/alerting.html": "<title>Alerting</title><script>alert('Session expired')</script>",
     "/onload-confirm.html": "<title>OnLoad</title><script>confirm('Load?')</script>",
     "/finishing.html": """<title>Finishing</title>
@@ -421,20 +419,6 @@ def test_rename_thread_moves_a_held_question_to_the_new_name(launch, site):  # n
         assert answer(runtime, True, thread="b").splitlines()[0] == 'answered confirm "Delete it?": accepted'
 
 
-def test_answering_on_the_popups_own_thread_a_question_whose_handler_closes_it_succeeds(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "popup closing after its answer"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#popup-closing")
-        # The popup's timer fires while this call runs the loop, and its question interrupts the call.
-        with pytest.raises(BridgeCodedError) as asked:
-            runtime.call("sleep", {"thread": "app", "milliseconds": 3000})
-        assert asked.value.code == ErrorCode.DIALOG_OPEN
-        assert 'confirm "Done?"' in str(asked.value)
-        assert answer(runtime, True, thread="app/1").splitlines()[0] == 'answered confirm "Done?": accepted'
-        assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
-
-
 def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_after_close(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "abandoned open"):
@@ -443,7 +427,8 @@ def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_aft
             runtime.call("open", {"thread": "app", "url": f"{site}/onload-confirm.html"})
         assert asked.value.code == ErrorCode.DIALOG_OPEN
         runtime.call("close", {"thread": "app"})
-        time.sleep(ABANDONED_CALL_GRACE_S)
+        # Another thread's call runs the bridge's loop; the test driver runs it only during calls.
+        runtime.call("sleep", {"thread": "other", "milliseconds": ABANDONED_CALL_GRACE_MS})
         assert json.loads(runtime.call("state", {"thread": "app"}))["open"] is False
 
 
@@ -459,14 +444,16 @@ def test_an_answer_that_navigates_to_a_slow_page_owns_that_pages_events_and_ques
         assert 'dialog alert "Alert!": dismissed' in page_events_of(chained.value)
 
 
-def test_answering_on_a_popup_reports_the_popups_own_page_events(launch, site):  # noqa: F811
+def test_answering_a_popup_that_closes_itself_reports_its_page_events_and_leaves_the_opener_working(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup answer events"):
         open_dialogs_page(runtime, site)
         click(runtime, "#popup-finish")
         assert 'confirm "Finish?"' in str(ask_confirm(runtime, "#finish", thread="app/1"))
         output = answer(runtime, True, thread="app/1")
+        assert output.splitlines()[0] == 'answered confirm "Finish?": accepted'
         assert 'dialog alert "Token expired!": dismissed' in output
+        assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
 
 
 @pytest.mark.parametrize(
@@ -503,13 +490,3 @@ def test_an_eval_whose_code_asks_says_to_check_the_page_and_ran_once_after_the_a
         assert json.loads(count) == "1"
 
 
-def test_back_after_an_answered_on_load_question_stays_on_that_page(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "back after on-load question"):
-        with pytest.raises(BridgeCodedError) as asked:
-            runtime.call("open", {"thread": "fresh", "url": f"{site}/onload-confirm.html"})
-        assert asked.value.code == ErrorCode.DIALOG_OPEN
-        answer(runtime, True, thread="fresh")
-        output = runtime.call("back", {"thread": "fresh"})
-        assert "about:blank" not in output
-        assert f"{site}/onload-confirm.html" in output

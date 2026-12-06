@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+import zipfile
 
 import pytest
 
@@ -428,6 +429,16 @@ def test_launcher_rejects_invalid_session_arguments():
         ["--reset"],
         ["--session"],
         ["--new-session"],
+        # --with only applies where an interpreter is created.
+        ["--session", "workflow", "--with", "rich", "-"],
+        ["--session", "workflow", "--reset", "--with", "rich"],
+        ["--kill-session", "abc12345", "--with", "rich"],
+        ["--list-sessions", "--with", "rich"],
+        # --with needs a value.
+        ["--with"],
+        ["--new-session", "-w"],
+        ["--with=", "-"],
+        ["--new-session", "--with=", "-"],
     ):
         assert launcher.parse_arguments(arguments) is None, arguments
 
@@ -451,3 +462,83 @@ def test_release_pin_requests_exact_git_revision(installed_skill):
         "surf-agent @ git+https://github.com/xian0x5a/browser-skills.git@"
         "0123456789abcdef0123456789abcdef01234567#subdirectory=packages/surf-agent"
     ) in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("arguments", "extra_packages"),
+    [
+        (["--with", "rich", "-"], ["rich"]),
+        (["-w", "rich", "-"], ["rich"]),
+        (["--with=rich", "-"], ["rich"]),
+        (["--with", "rich", "-w", "idna>=3", "--with=six", "-"], ["rich", "idna>=3", "six"]),
+        # uv owns the package syntax, so a comma list stays one value.
+        (["--with", "rich,idna", "-"], ["rich,idna"]),
+        (["--new-session", "--with", "rich", "--name", "demo", "-"], ["rich"]),
+        (["--with", "rich", "--new-session", "-w", "idna", "--name", "demo", "-"], ["rich", "idna"]),
+        # After the source, the option belongs to the script.
+        (["-", "--with", "rich"], []),
+    ],
+)
+def test_with_packages_reach_uv_unchanged_after_the_runtime_requirement(installed_skill, arguments, extra_packages):
+    launcher, working, env = installed_skill
+    # Stub only the external installer boundary and report what it receives.
+    uv = working / "uv"
+    uv.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    uv.chmod(0o755)
+    env["PATH"] = str(working)
+    result = subprocess.run(
+        [sys.executable, str(launcher), *arguments], input="", text=True, capture_output=True,
+        cwd=working, env=env, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    uv_arguments = json.loads(result.stdout)
+    separator = uv_arguments.index("--")
+    uv_options = uv_arguments[:separator]
+    requested = [uv_options[i + 1] for i, value in enumerate(uv_options) if value == "--with"]
+    # The first requirement is the surf-agent runtime; the rest follow in the order given.
+    assert requested[0].startswith("surf-agent @ ")
+    assert requested[1:] == extra_packages
+    assert uv_arguments[separator + 1] == "python"
+
+
+def build_local_package_wheel(directory: Path) -> Path:
+    """A pure-Python wheel with one module, written directly so no build backend or network is needed."""
+    wheel = directory / "extra_probe-1.0-py3-none-any.whl"
+    dist_info = "extra_probe-1.0.dist-info"
+    files = {
+        "extra_probe.py": "VALUE = 'extra package'\n",
+        f"{dist_info}/METADATA": "Metadata-Version: 2.1\nName: extra-probe\nVersion: 1.0\n",
+        f"{dist_info}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    files[f"{dist_info}/RECORD"] = "".join(f"{name},,\n" for name in files) + f"{dist_info}/RECORD,,\n"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return wheel
+
+
+def test_session_created_with_extra_package_keeps_it_importable(session_launcher, tmp_path):
+    launcher, working, env, interpreters = session_launcher
+    extra = build_local_package_wheel(tmp_path)
+    probe = "import extra_probe\nprint(extra_probe.VALUE)\n"
+
+    # An ordinary run gets the package too.
+    ordinary = run_session(launcher, working, env, interpreters, "--with", str(extra), "-", source=probe)
+    assert ordinary.returncode == 0, ordinary.stderr
+    assert ordinary.stdout == "extra package\n"
+
+    created, session_id = create_session(
+        launcher, working, env, interpreters, "--with", str(extra), "-", source=probe
+    )
+    assert created.returncode == 0, created.stderr
+    assert session_id is not None
+    assert created.stdout == metadata_block(session_id) + "extra package\n"
+
+    later = run_session(launcher, working, env, interpreters, "--session", session_id, "-", source=probe)
+    assert later.returncode == 0, later.stderr
+    assert later.stdout == "extra package\n"
+
+    killed = run_session(launcher, working, env, interpreters, "--kill-session", session_id)
+    assert killed.returncode == 0, killed.stderr

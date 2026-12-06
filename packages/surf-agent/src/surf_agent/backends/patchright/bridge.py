@@ -223,6 +223,7 @@ class PatchrightRuntime:
         recorded = self._popups.recorded_popups_of(root_target_id) if root_target_id else set()
         try:
             output = await self._call_async(name, args)
+            await self._wait_for_popups_adopted_since(root, recorded)
         except Exception as exc:
             # A failed action reports its page events too: a dismissed confirm or an error
             # page is often why a wait() timed out.
@@ -231,7 +232,6 @@ class PatchrightRuntime:
             if failure is exc:
                 raise
             raise failure from exc
-        await self._wait_for_popups_adopted_since(root, recorded)
         return output + self.page_events.drain(thread) + self._announce_popups(root)
 
     def _thread_holding(self, page: Any) -> str | None:
@@ -388,9 +388,10 @@ class PatchrightRuntime:
             return f"renamed {destination_thread}\n"
         if name == "close":
             old = self.pages.pop(thread, None)
+            # Before the teardown, which can fail after the thread is already forgotten.
+            self.page_events.discard(thread)
             if old:
                 await self._close_thread_pages(old)
-            self.page_events.discard(thread)
             # The HTTP handler arms this only after its success response is written.
             self._close_shutdown_pending = True
             return "closed\n"
@@ -693,6 +694,7 @@ class PatchrightRuntime:
             name = f"{root}{POPUP_THREAD_SEPARATOR}{number}"
             self.pages[name] = PageSlot(page=page, page_id=self._next_page_id, target_id=target_id)
             self._next_page_id += 1
+            self.page_events.adopt(page, name)
             self._unannounced_popups.setdefault(root, []).append(name)
             page.on("close", lambda _page: self._forget_popup_thread(name, page))
 

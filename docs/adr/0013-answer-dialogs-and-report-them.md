@@ -29,4 +29,4 @@ Lines go to stderr, not stdout: stdout can carry the script's data, and Surf's o
 - Popup announcements, which were only returned, now print too.
 - Inside the block, a dialog that opens between two calls is still dismissed.
 - A failed action prints its page event lines too, since a dismissed confirm is often why a `wait()` timed out. They travel beside the error, not in its message, which clients compare exactly.
-- Lines are kept per thread, not per page, so they survive a page that closed or was replaced before the thread's next action. A page no thread holds yet, such as a popup in its first moments, has its dialogs answered but not reported (issue #95).
+- Lines are kept per thread, not per page, so they survive a page that closed or was replaced before the thread's next action. Lines of a popup the bridge has not adopted yet wait on the page and pass to its thread on adoption; only what happens before a popup's first navigation commits goes unreported (issue #95).

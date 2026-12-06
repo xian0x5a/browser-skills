@@ -283,7 +283,9 @@ class PatchrightRuntime:
                 ErrorCode.ACTION_TIMEOUT, f"answered, but the page has been busy for {ACTION_TIMEOUT_MS}ms since"
             ) from None
         except PlaywrightError as exc:
-            if NAVIGATED_AWAY_MESSAGE not in str(exc):
+            # Settled too: the answer let the page go on to leave or close itself, as a
+            # sign-in popup does.
+            if NAVIGATED_AWAY_MESSAGE not in str(exc) and not self._is_closed_target_error(exc):
                 raise
 
     def _thread_holding(self, page: Any) -> str | None:

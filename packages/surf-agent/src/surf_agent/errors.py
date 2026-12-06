@@ -27,6 +27,7 @@ class ErrorCode(StrEnum):
     PAGE_ZOOMED = "page_zoomed"
     BRIDGE_UNAVAILABLE = "bridge_unavailable"
     OUTCOME_UNKNOWN = "outcome_unknown"
+    DIALOG_OPEN = "dialog_open"
 
 
 class SurfAgentError(RuntimeError):

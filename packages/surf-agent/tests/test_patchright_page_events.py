@@ -90,44 +90,6 @@ def page_saw(runtime):
     return json.loads(json.loads(runtime.call("eval", {"thread": "app", "code": "() => document.body.dataset.seen"})))
 
 
-def test_confirm_is_dismissed_by_default_and_reported(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "dismissed confirm"):
-        open_dialogs_page(runtime, site)
-        output = click(runtime, "#confirm")
-        assert 'dialog confirm "Delete it?": dismissed' in output
-        assert page_saw(runtime) is False
-
-
-@pytest.mark.parametrize(
-    ("selector", "flags", "expected_line", "expected_seen"),
-    [
-        ("#confirm", {}, 'dialog confirm "Delete it?": accepted', True),
-        ("#prompt", {"prompt_text": "Grace"}, 'dialog prompt "Your name?": accepted', "Grace"),
-        ("#prompt", {}, 'dialog prompt "Your name?": accepted', "Ada"),
-    ],
-    ids=["confirm", "prompt-with-text", "prompt-default-value"],
-)
-def test_accept_dialogs_answers_with_acceptance(launch, site, selector, flags, expected_line, expected_seen):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "accepted dialog"):
-        open_dialogs_page(runtime, site)
-        output = click(runtime, selector, accept_dialogs=True, **flags)
-        assert expected_line in output
-        assert page_saw(runtime) == expected_seen
-
-
-def test_acceptance_does_not_outlive_its_call(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "acceptance scope"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#confirm", accept_dialogs=True)
-        assert page_saw(runtime) is True
-        output = click(runtime, "#confirm")
-        assert "dismissed" in output
-        assert page_saw(runtime) is False
-
-
 def test_clicking_a_link_to_a_missing_page_reports_http_404(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "404 link"):
@@ -172,18 +134,6 @@ def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):  
         lines = output.strip().splitlines()
         assert sum(line.startswith("dialog alert") for line in lines) == REPORTED_PER_PAGE
         assert lines[-1] == f"{DIALOG_FLOOD_SIZE - REPORTED_PER_PAGE} more page events not shown"
-
-
-def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "failed wait"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#overwrite")
-        with pytest.raises(BridgeCodedError) as failure:
-            runtime.call("wait-for", {"thread": "app", "text": "Saved", "timeoutMs": 1500})
-        assert failure.value.code == ErrorCode.WAIT_TIMEOUT
-        assert "Overwrite?" not in str(failure.value)
-        assert 'dialog confirm "Overwrite?": dismissed' in page_events_of(failure.value)
 
 
 def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site):  # noqa: F811
@@ -240,19 +190,6 @@ def test_a_closed_threads_lines_do_not_reach_a_new_thread_of_the_same_name(launc
         runtime.call("close", {"thread": "a"})
         output = runtime.call("open", {"thread": "a", "url": f"{site}/plain.html"})
         assert "dialog" not in output
-
-
-def test_a_dialog_opening_during_a_non_action_call_is_accepted_when_that_call_asks(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "accept during a non-action call"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#confirm-soon")
-        # eval is not an action; its promise keeps the call open while the timer fires.
-        runtime.call(
-            "eval",
-            {"thread": "app", "accept_dialogs": True, "code": "() => new Promise(done => setTimeout(done, 800))"},
-        )
-        assert page_saw(runtime) is True
 
 
 def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site):  # noqa: F811

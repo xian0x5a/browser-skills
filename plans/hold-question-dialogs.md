@@ -48,12 +48,14 @@ Code lives in `packages/surf-agent/src/surf_agent/backends/patchright/page_event
 ## Progress
 
 - 2026-12-06: Issue #97 opened; branch `feat/hold-question-dialogs` from `main` at f7f31f0 (#96 merged). Probes done (see Surprises).
+- 2026-12-06: Step 1 done (bridge and client). Runtime probe (`/tmp/probe97/runtime_probe.py`, headless, local pages): click raises `dialog_open` in 25-46 ms; `snapshot` fails fast; `focus`, `list` and `state` work while held; accept, dismiss, prompt default and text reach the page; a chained confirm raises again from `answer-dialog`; the 404 after an answer is reported in its output; a `setTimeout` confirm interrupts the next `sleep`; an on-load confirm interrupts `open`; `close` releases the question. Tests of the removed `accept_dialogs` behavior deleted; replacements come in step 4.
 
 ## Surprises & Discoveries
 
 - With a listener that holds the dialog, `locator.click(timeout=5000)` raises `TimeoutError` at 5 s and the dialog stays open; answering later still lets the handler finish.
 - `dialog.accept()` returns ~2 ms before the page resumes; a chained confirm opens ~3 ms after the answer; `evaluate` sent after the answer returns only when the handler finishes (800 ms busy loop: returned after it), or raises "Execution context was destroyed" right after a navigation commits.
 - Answering through a separate CDP session fails with "No dialog is showing", so it cannot stand in for a person; use headed Chrome under Xvfb.
+- `bring_to_front` works while a question is held, so `focus` is allowed then: it is how a person gets to see the question.
 - Fable verified under Xvfb: headed Chrome draws the held dialog as a real modal with OK and Cancel, it survives another tab taking the foreground, other tabs stay responsive, and `page.close()` works while it is held.
 
 ## Decisions

@@ -399,9 +399,9 @@ def test_launcher_double_dash_ends_launcher_options(arguments, python_arguments,
 )
 def test_launcher_double_dash_in_session_forms(session_options):
     launcher = load_launcher()
-    assert runtime_request(launcher, [*session_options, "--", "-"]) == runtime_request(
-        launcher, [*session_options, "-"]
-    )
+    with_separator = launcher.parse_arguments([*session_options, "--", "-"])
+    assert with_separator is not None
+    assert with_separator == launcher.parse_arguments([*session_options, "-"])
 
 
 def runtime_request(launcher, arguments: list[str]) -> dict:

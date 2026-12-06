@@ -675,3 +675,79 @@ def test_click_at_rejects_negative_or_non_numeric_point_before_the_browser(
         Thread("research").click_at(x, y)  # type: ignore[arg-type]
 
     assert backend.points == []
+
+
+def stub_local_backend(monkeypatch: pytest.MonkeyPatch, action_output: str = "click ok\n"):
+    class StubClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        def call_tool(self, name: str, args: dict[str, object], **_transport: object) -> str:
+            self.calls.append((name, args))
+            return action_output
+
+    class Agent:
+        thread = "research"
+
+    client = StubClient()
+    agent = Agent()
+    agent.stub_client = client
+    backend = LocalBridgeBackend(agent, client=client, welcome_url=lambda: "about:blank")
+    backend.client_attr = "stub_client"
+    backend.display_name = "Stub"
+    agent.browser_backend = backend
+    monkeypatch.setattr("surf_agent.thread._create_agent", lambda _name: agent)
+    return client
+
+
+def test_action_prints_each_line_after_the_first_to_stderr_and_returns_everything(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = 'click ok\ndialog confirm "Sure?": dismissed\nnavigated to http://x/y: HTTP 404\n'
+    stub_local_backend(monkeypatch, output)
+
+    assert Thread("research").click("@button") == output
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        'Thread("research"): dialog confirm "Sure?": dismissed\n'
+        'Thread("research"): navigated to http://x/y: HTTP 404\n'
+    )
+
+
+def test_action_with_only_a_status_line_prints_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub_local_backend(monkeypatch, "click ok\n")
+
+    Thread("research").click("@button")
+
+    assert capsys.readouterr() == ("", "")
+
+
+def test_accept_dialogs_marks_calls_inside_the_block_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = stub_local_backend(monkeypatch)
+    thread = Thread("research")
+
+    with thread.accept_dialogs(prompt_text="Grace"):
+        thread.click("@a")
+    thread.click("@b")
+    with pytest.raises(RuntimeError, match="boom"):
+        with thread.accept_dialogs():
+            raise RuntimeError("boom")
+    thread.click("@c")
+
+    inside, after, after_exception = (args for _name, args in client.calls)
+    assert inside["accept_dialogs"] is True and inside["prompt_text"] == "Grace"
+    assert "accept_dialogs" not in after and "prompt_text" not in after
+    assert "accept_dialogs" not in after_exception and "prompt_text" not in after_exception
+
+
+@pytest.mark.parametrize("prompt_text", [5, b"bytes", ["x"]])
+def test_accept_dialogs_rejects_a_non_string_prompt_text(monkeypatch: pytest.MonkeyPatch, prompt_text: object) -> None:
+    stub_local_backend(monkeypatch)
+
+    with pytest.raises(TypeError):
+        with Thread("research").accept_dialogs(prompt_text=prompt_text):
+            pass

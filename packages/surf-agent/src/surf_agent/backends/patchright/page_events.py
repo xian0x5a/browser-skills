@@ -7,13 +7,12 @@ that page's thread reports it (issue #90).
 from __future__ import annotations
 
 import json
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from patchright.async_api import Error as PlaywrightError
-
-from ..bridge_common import CLOSED_TARGET_MESSAGE
 
 # A page that opens dialogs in a loop gets each one answered at once, so it can queue
 # lines faster than any action reports them.
@@ -40,7 +39,9 @@ class PageEvents:
     def __init__(self, acceptance_for: Callable[[Any], DialogAcceptance | None]) -> None:
         # Called with the dialog's page; None answers as Patchright does with no listener.
         self._acceptance_for = acceptance_for
-        self._pages: dict[Any, _PageLines] = {}
+        # Weak, so lines leave with their page, but only once nothing holds it: an action
+        # holds its page until it has reported the lines of a page that closed during it.
+        self._pages: weakref.WeakKeyDictionary[Any, _PageLines] = weakref.WeakKeyDictionary()
 
     def attach(self, context: Any) -> None:
         # Context-level, so a popup's dialog is answered even before the bridge adopts the
@@ -48,16 +49,17 @@ class PageEvents:
         # dialog must be answered here, or its page stays frozen.
         context.on("dialog", self._on_dialog)
         context.on("response", self._on_response)
-        context.on("page", lambda page: page.on("close", self._forget))
 
-    def drain(self, page: Any) -> str:
-        """The lines recorded for page since the last drain, one per event."""
-        recorded = self._pages.pop(page, None)
-        if recorded is None:
-            return ""
-        lines = list(recorded.lines)
-        if recorded.omitted:
-            lines.append(f"{recorded.omitted} more page events not shown")
+    def drain(self, *pages: Any) -> str:
+        """The lines recorded for each distinct page given since its last drain, one per event."""
+        lines: list[str] = []
+        for page in dict.fromkeys(page for page in pages if page is not None):
+            recorded = self._pages.pop(page, None)
+            if recorded is None:
+                continue
+            lines.extend(recorded.lines)
+            if recorded.omitted:
+                lines.append(f"{recorded.omitted} more page events not shown")
         return "".join(f"{line}\n" for line in lines)
 
     async def _on_dialog(self, dialog: Any) -> None:
@@ -76,10 +78,10 @@ class PageEvents:
                 await dialog.accept(dialog.default_value if chosen_text is None else chosen_text)
             else:
                 await dialog.dismiss()
-        except PlaywrightError as exc:
-            # The page closed with its dialog open: there is nothing left to answer.
-            if CLOSED_TARGET_MESSAGE not in str(exc):
-                raise
+        except PlaywrightError:
+            # Answering fails only once the dialog is gone: its page closed, or a human
+            # answered it in the window first. Patchright's own answer ignores these too.
+            pass
 
     def _on_response(self, response: Any) -> None:
         if response.status < FIRST_ERROR_STATUS:
@@ -100,8 +102,8 @@ class PageEvents:
 
     def _dialog_line(self, dialog: Any, *, accepted: bool) -> str:
         # JSON quoting keeps a multi-line message on one line.
-        message = f" {json.dumps(dialog.message, ensure_ascii=False)}" if dialog.message else ""
-        line = f"dialog {dialog.type}{message}: {'accepted' if accepted else 'dismissed'}"
+        message = json.dumps(dialog.message, ensure_ascii=False)
+        line = f"dialog {dialog.type} {message}: {'accepted' if accepted else 'dismissed'}"
         if not accepted and dialog.type in QUESTION_DIALOG_TYPES:
             line += "; to accept, repeat the action inside `with thread.accept_dialogs():`"
         return line
@@ -112,6 +114,3 @@ class PageEvents:
             recorded.lines.append(line)
         else:
             recorded.omitted += 1
-
-    def _forget(self, page: Any) -> None:
-        self._pages.pop(page, None)

@@ -28,3 +28,4 @@ Lines go to stderr, not stdout: stdout can carry the script's data, and Surf's o
 - Once a dialog listener is registered, Patchright stops answering dialogs itself. The bridge answers every dialog, including those on pages no thread owns, and records the line before answering, because answering is what lets the action return.
 - Popup announcements, which were only returned, now print too.
 - Inside the block, a dialog that opens between two calls is still dismissed.
+- A failed action's error message ends with its page event lines, since a dismissed confirm is often why a `wait()` timed out.

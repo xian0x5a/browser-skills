@@ -155,7 +155,8 @@ class Thread:
         page it loaded. Printed, not only returned, because scripts rarely print action
         output, and a dismissed confirm means the action did not do what it was for.
         """
-        for line in output.splitlines()[1:]:
+        # Only \n ends a line: a dialog message can hold U+2028, which splitlines() splits on.
+        for line in output.rstrip("\n").split("\n")[1:]:
             print(f'Thread("{self.name}"): {line}', file=sys.stderr)
         return output
 

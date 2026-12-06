@@ -4,6 +4,7 @@ import contextlib
 import json
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -228,8 +229,9 @@ class LocalBridgeBackend:
         self._client = client
         self.welcome_url = welcome_url
         # Sent with every call while an accepting_dialogs() block runs. Per call, so no
-        # bridge-held state outlives a script that dies inside the block.
-        self._dialog_args: dict[str, Any] = {}
+        # bridge-held state outlives a script that dies inside the block; per Python
+        # thread, so two threads sharing a handle cannot end or leak each other's block.
+        self._dialog_args = _PerThreadArgs()
 
     @property
     def client(self) -> LocalBridgeClient:
@@ -382,15 +384,20 @@ class LocalBridgeBackend:
 
     @contextlib.contextmanager
     def accepting_dialogs(self, prompt_text: str | None) -> Iterator[None]:
-        previous = self._dialog_args
-        self._dialog_args = {"accept_dialogs": True, "prompt_text": prompt_text}
+        previous = self._dialog_args.args
+        self._dialog_args.args = {"accept_dialogs": True, "prompt_text": prompt_text}
         try:
             yield
         finally:
-            self._dialog_args = previous
+            self._dialog_args.args = previous
 
     def _thread_args(self, payload: dict[str, Any] | None) -> dict[str, Any]:
-        return {"thread": self.agent.thread, **self._dialog_args, **(payload or {})}
+        return {"thread": self.agent.thread, **self._dialog_args.args, **(payload or {})}
+
+
+class _PerThreadArgs(threading.local):
+    def __init__(self) -> None:
+        self.args: dict[str, Any] = {}
 
 
 

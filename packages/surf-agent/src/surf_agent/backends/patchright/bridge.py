@@ -192,10 +192,10 @@ class PatchrightRuntime:
             return await self.stop_async()
         self._raise_if_stopping()
         self._calls_in_flight += 1
+        thread = str(args.get("thread") or "default")
         try:
             if name in COMMANDS_WITHOUT_THREAD_LOCK:
                 return await self._call_async(name, args)
-            thread = str(args.get("thread") or "default")
             async with self._thread_lock(thread):
                 acceptance = dialog_acceptance_from(args)
                 if acceptance is not None:
@@ -206,29 +206,51 @@ class PatchrightRuntime:
                     return await self._call_async(name, args)
                 finally:
                     self._dialog_acceptance.pop(thread, None)
-        except BridgeCodedError:
-            raise
         except Exception as exc:
-            if self._is_closed_target_error(exc):
-                thread = str(args.get("thread") or "default")
-                if self._is_popup_thread(thread):
-                    # A popup can close itself mid-call, as a sign-in window does.
-                    raise self._closed_popup_thread_error(thread) from exc
-                raise BridgeCodedError(ErrorCode.PAGE_CLOSED, str(exc)) from exc
-            raise
+            failure = self._coded_error(exc, thread)
+            if failure is exc:
+                raise
+            raise failure from exc
         finally:
             self._calls_in_flight -= 1
+
+    def _coded_error(self, exc: Exception, thread: str) -> Exception:
+        """exc as the coded error clients branch on, when it is one; otherwise exc itself."""
+        if isinstance(exc, BridgeCodedError) or not self._is_closed_target_error(exc):
+            return exc
+        if self._is_popup_thread(thread):
+            # A popup can close itself mid-call, as a sign-in window does.
+            return self._closed_popup_thread_error(thread)
+        return BridgeCodedError(ErrorCode.PAGE_CLOSED, str(exc))
 
     async def _act_and_announce(self, name: str, args: dict[str, Any], thread: str) -> str:
         root = self._root_of(thread)
         root_target_id = self._target_id_of(root)
         recorded = self._popups.recorded_popups_of(root_target_id) if root_target_id else set()
-        output = await self._call_async(name, args)
+        # Held, so the lines of a page that closes during the action outlive it until reported.
+        slot_before = self.pages.get(thread)
+        page_before = slot_before.page if slot_before is not None else None
+        try:
+            output = await self._call_async(name, args)
+        except Exception as exc:
+            # A failed action reports its page events too: a dismissed confirm or an error
+            # page is often why a wait() timed out.
+            page_events = self._drain_page_events(thread, page_before)
+            failure = self._coded_error(exc, thread)
+            if page_events:
+                message = f"{failure}\n{page_events.rstrip()}"
+                failure = BridgeCodedError(failure.code, message) if isinstance(failure, BridgeCodedError) else RuntimeError(message)
+            if failure is exc:
+                raise
+            raise failure from exc
         await self._wait_for_popups_adopted_since(root, recorded)
-        # The page as it is now: the action may have replaced a page a human closed.
+        return output + self._drain_page_events(thread, page_before) + self._announce_popups(root)
+
+    def _drain_page_events(self, thread: str, page_before: Any | None) -> str:
+        # The thread's page when the action began, which may have closed during it, then
+        # its page now, which the action may have opened in place of one a human closed.
         slot = self.pages.get(thread)
-        page_events = self.page_events.drain(slot.page) if slot is not None else ""
-        return output + page_events + self._announce_popups(root)
+        return self.page_events.drain(page_before, slot.page if slot is not None else None)
 
     def _dialog_acceptance_for(self, page: Any) -> DialogAcceptance | None:
         thread = next((name for name, slot in self.pages.items() if slot.page is page), None)

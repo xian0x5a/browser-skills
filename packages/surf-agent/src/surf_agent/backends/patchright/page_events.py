@@ -3,6 +3,10 @@
 Each event becomes one line, kept on the thread whose page caused it until that thread's
 next action reports it (issue #90). A question (``confirm()`` or ``prompt()``) on a page a
 thread holds is held open instead, for the agent to answer (issue #97).
+
+A question freezes more than its own page: a popup shares its opener's event loop when
+they are same-site, so one asking freezes the other. So a question blocks every thread of
+its family, the root thread and its popup threads.
 """
 
 from __future__ import annotations
@@ -35,9 +39,11 @@ class _ThreadLines:
 
 
 class PageEvents:
-    def __init__(self, thread_of: Callable[[Any], str | None]) -> None:
+    def __init__(self, thread_of: Callable[[Any], str | None], root_of: Callable[[str], str]) -> None:
         # The thread holding a page now, or None for a page no thread holds yet.
         self._thread_of = thread_of
+        # The root thread of a thread's family: itself, or the thread whose page opened its popup.
+        self._root_of = root_of
         # Keyed by thread, not page, so lines outlive a page that closed or was replaced
         # before its thread's next action.
         self._lines: dict[str, _ThreadLines] = {}
@@ -47,7 +53,7 @@ class PageEvents:
         self._unowned: weakref.WeakKeyDictionary[Any, _ThreadLines] = weakref.WeakKeyDictionary()
         # The question each thread's page is frozen on, unanswered.
         self._questions: dict[str, Any] = {}
-        # Per thread, the call waiting to hear that its page asked a question. At most one:
+        # Per thread, the call waiting to hear that its family asked a question. At most one:
         # only a call holding the thread's lock watches.
         self._question_watchers: dict[str, asyncio.Future[None]] = {}
 
@@ -69,23 +75,26 @@ class PageEvents:
             lines.append(f"{recorded.omitted} more page events not shown")
         return "".join(f"{line}\n" for line in lines)
 
-    def is_asking(self, thread: str) -> bool:
-        """Whether thread's page is frozen on a question it asked."""
-        return thread in self._questions
+    def is_blocked(self, thread: str) -> bool:
+        """Whether a question asked in thread's family waits for an answer."""
+        return self._asking_thread(thread) is not None
 
     def question_error(self, thread: str, outcome: str) -> BridgeCodedError:
-        """The dialog_open error for the question thread's page asked; outcome says what became of the call."""
-        dialog = self._questions[thread]
+        """The dialog_open error for the question blocking thread; outcome says what became of the call."""
+        asking = self._asking_thread(thread)
+        assert asking is not None, "only a blocked thread has a question to report"
+        dialog = self._questions[asking]
+        whose = "the page" if asking == thread else f"the page of related thread {asking}, which can freeze this one too,"
         accepting = "answer_dialog(accept=True, prompt_text=...)" if dialog.type == "prompt" else "answer_dialog(accept=True)"
         return BridgeCodedError(
             ErrorCode.DIALOG_OPEN,
-            f"the page waits for an answer to {self._question_text(dialog)}: "
+            f"{whose} waits for an answer to {self._question_text(dialog)}: "
             f"answer it with {accepting} or answer_dialog(accept=False). {outcome}",
         )
 
     @contextlib.contextmanager
     def watching_for_question(self, thread: str) -> Iterator[asyncio.Future[None]]:
-        """A future done once thread's page asks a question while the block runs."""
+        """A future done once a page of thread's family asks a question while the block runs."""
         asked: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._question_watchers[thread] = asked
         try:
@@ -94,13 +103,14 @@ class PageEvents:
             del self._question_watchers[thread]
 
     async def answer(self, thread: str, *, accept: bool, prompt_text: str | None) -> tuple[Any, str]:
-        """Answer the question thread's page waits on; its page and the line saying how."""
-        dialog = self._questions.get(thread)
-        if dialog is None:
-            raise RuntimeError("no dialog is waiting for an answer on this thread")
+        """Answer the question blocking thread; the page that asked it and the line saying how."""
+        asking = self._asking_thread(thread)
+        if asking is None:
+            raise RuntimeError("no dialog is waiting for an answer on this thread or its related threads")
+        dialog = self._questions[asking]
         if prompt_text is not None and not (accept and dialog.type == "prompt"):
             raise RuntimeError("prompt_text answers only an accepted prompt")
-        del self._questions[thread]
+        del self._questions[asking]
         try:
             if accept:
                 # Chrome answers a prompt with "" when no text is given, not with its default.
@@ -166,18 +176,26 @@ class PageEvents:
             pass
 
     def _hold(self, thread: str, dialog: Any) -> None:
+        # Released by _on_dialog_closed however it closes, the page closing included.
         self._questions[thread] = dialog
-        # A page closing takes its question with it.
-        dialog.page.once("close", lambda _page: self._release(dialog))
-        watcher = self._question_watchers.get(thread)
-        if watcher is not None and not watcher.done():
-            watcher.set_result(None)
+        root = self._root_of(thread)
+        for watching, watcher in self._question_watchers.items():
+            if self._root_of(watching) == root and not watcher.done():
+                watcher.set_result(None)
+
+    def _asking_thread(self, thread: str) -> str | None:
+        """The thread whose question blocks thread: its own first, else one of its family's."""
+        if thread in self._questions:
+            return thread
+        root = self._root_of(thread)
+        return next((asking for asking in sorted(self._questions) if self._root_of(asking) == root), None)
 
     def _on_dialog_closed(self, dialog: Any) -> None:
-        # Still held only when Surf did not answer it: a person did, in the window.
+        # Still held only when Surf did not answer it: a person did, in the window, or its
+        # page closed. Patchright does not say which, and reports this before the page's close.
         thread = self._release(dialog)
-        if thread is not None and not dialog.page.is_closed():
-            self._record(dialog.page, thread, f"{self._dialog_text(dialog)}: answered in the window")
+        if thread is not None:
+            self._record(dialog.page, thread, f"{self._dialog_text(dialog)}: answered in the window, or its page closed")
 
     def _release(self, dialog: Any) -> str | None:
         """Stop holding dialog; the thread that held it, or None when none did."""

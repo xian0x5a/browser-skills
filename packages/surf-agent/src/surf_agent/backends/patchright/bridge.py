@@ -112,7 +112,7 @@ ACTION_COMMANDS = frozenset(
         "answer-dialog",
     }
 )
-# While a question (confirm or prompt) freezes a thread's page, its other calls fail at
+# While a question (confirm or prompt) blocks a thread's family, its other calls fail at
 # once: reads of a frozen page hang, and an action would act behind the question's back.
 CALLS_ALLOWED_WHILE_ASKED = frozenset({"answer-dialog", "close", "focus"})
 # Actions a question can interrupt midway: the page continues them from the question once
@@ -146,7 +146,7 @@ class PatchrightRuntime:
         self.browser_or_context: Any | None = None
         self.pages: dict[str, PageSlot] = {}
         self.network = NetworkCapture()
-        self.page_events = PageEvents(self._thread_holding)
+        self.page_events = PageEvents(self._thread_holding, self._root_of)
         # Never reset: a runtime launches at most one browser (see _stopping below).
         self._popups = PopupTracker(lambda: self._context().browser.new_browser_cdp_session())
         self._next_page_id = 1
@@ -241,13 +241,13 @@ class PatchrightRuntime:
         return output + self.page_events.drain(thread) + self._announce_popups(root)
 
     async def _unless_asked(self, name: str, thread: str, work: Callable[[], Awaitable[str]]) -> str:
-        """work's output, unless thread's page asks a question first: then fail at once (issue #97).
+        """work's output, unless a page of thread's family asks a question first: then fail at once (issue #97).
 
         The question freezes the page, so work would only finish once it is answered or time
         out. Abandoned, it keeps running and its outcome is dropped: its output would no
         longer be anyone's, and reporting its page events is left to the next action.
         """
-        if name not in CALLS_ALLOWED_WHILE_ASKED and self.page_events.is_asking(thread):
+        if name not in CALLS_ALLOWED_WHILE_ASKED and self.page_events.is_blocked(thread):
             raise self.page_events.question_error(thread, "This call did not run; repeat it after answering.")
         task = asyncio.ensure_future(work())
         try:
@@ -256,7 +256,7 @@ class PatchrightRuntime:
                 with self.page_events.watching_for_question(thread) as asked:
                     await asyncio.wait({task, asked}, return_when=asyncio.FIRST_COMPLETED)
                 # The question can be gone again by the time this resumes, as when its page closed.
-                if asked.done() and self.page_events.is_asking(thread):
+                if asked.done() and self.page_events.is_blocked(thread):
                     break
                 if task.done():
                     return task.result()
@@ -395,7 +395,7 @@ class PatchrightRuntime:
         self.browser_or_context = None
         self.pages.clear()
         self.network = NetworkCapture()
-        self.page_events = PageEvents(self._thread_holding)
+        self.page_events = PageEvents(self._thread_holding, self._root_of)
         self._cancel_shutdown_request()
         return "stopped\n"
 

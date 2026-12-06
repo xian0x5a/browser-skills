@@ -34,6 +34,7 @@ from ..bridge_common import (
     STALE_REF_MESSAGE,
     BridgeCodedError,
     PageSlot,
+    attach_page_events,
     bridge_health_payload,
 )
 
@@ -143,9 +144,7 @@ class PatchrightRuntime:
         self.browser_or_context: Any | None = None
         self.pages: dict[str, PageSlot] = {}
         self.network = NetworkCapture()
-        self.page_events = PageEvents(self._dialog_acceptance_for)
-        # Per thread, while one of its calls asked to accept dialogs; absent, Surf dismisses them.
-        self._dialog_acceptance: dict[str, DialogAcceptance] = {}
+        self.page_events = PageEvents(self._thread_holding)
         # Never reset: a runtime launches at most one browser (see _stopping below).
         self._popups = PopupTracker(lambda: self._context().browser.new_browser_cdp_session())
         self._next_page_id = 1
@@ -197,15 +196,10 @@ class PatchrightRuntime:
             if name in COMMANDS_WITHOUT_THREAD_LOCK:
                 return await self._call_async(name, args)
             async with self._thread_lock(thread):
-                acceptance = dialog_acceptance_from(args)
-                if acceptance is not None:
-                    self._dialog_acceptance[thread] = acceptance
-                try:
+                with self.page_events.accepting(thread, dialog_acceptance_from(args)):
                     if name in ACTION_COMMANDS:
                         return await self._act_and_announce(name, args, thread)
                     return await self._call_async(name, args)
-                finally:
-                    self._dialog_acceptance.pop(thread, None)
         except Exception as exc:
             failure = self._coded_error(exc, thread)
             if failure is exc:
@@ -227,34 +221,21 @@ class PatchrightRuntime:
         root = self._root_of(thread)
         root_target_id = self._target_id_of(root)
         recorded = self._popups.recorded_popups_of(root_target_id) if root_target_id else set()
-        # Held, so the lines of a page that closes during the action outlive it until reported.
-        slot_before = self.pages.get(thread)
-        page_before = slot_before.page if slot_before is not None else None
         try:
             output = await self._call_async(name, args)
         except Exception as exc:
             # A failed action reports its page events too: a dismissed confirm or an error
             # page is often why a wait() timed out.
-            page_events = self._drain_page_events(thread, page_before)
             failure = self._coded_error(exc, thread)
-            if page_events:
-                message = f"{failure}\n{page_events.rstrip()}"
-                failure = BridgeCodedError(failure.code, message) if isinstance(failure, BridgeCodedError) else RuntimeError(message)
+            attach_page_events(failure, self.page_events.drain(thread))
             if failure is exc:
                 raise
             raise failure from exc
         await self._wait_for_popups_adopted_since(root, recorded)
-        return output + self._drain_page_events(thread, page_before) + self._announce_popups(root)
+        return output + self.page_events.drain(thread) + self._announce_popups(root)
 
-    def _drain_page_events(self, thread: str, page_before: Any | None) -> str:
-        # The thread's page when the action began, which may have closed during it, then
-        # its page now, which the action may have opened in place of one a human closed.
-        slot = self.pages.get(thread)
-        return self.page_events.drain(page_before, slot.page if slot is not None else None)
-
-    def _dialog_acceptance_for(self, page: Any) -> DialogAcceptance | None:
-        thread = next((name for name, slot in self.pages.items() if slot.page is page), None)
-        return self._dialog_acceptance.get(thread) if thread is not None else None
+    def _thread_holding(self, page: Any) -> str | None:
+        return next((name for name, slot in self.pages.items() if slot.page is page), None)
 
     async def _wait_for_popups_adopted_since(self, root: str, recorded: set[str]) -> None:
         # Patchright's click does not always wait for the popup it opened, and reports a
@@ -362,7 +343,7 @@ class PatchrightRuntime:
         self.browser_or_context = None
         self.pages.clear()
         self.network = NetworkCapture()
-        self.page_events = PageEvents(self._dialog_acceptance_for)
+        self.page_events = PageEvents(self._thread_holding)
         self._cancel_shutdown_request()
         return "stopped\n"
 
@@ -403,11 +384,13 @@ class PatchrightRuntime:
                 if self._popup_threads_of(thread):
                     raise RuntimeError(f"thread {thread} has open popup threads; close them before renaming it")
                 self.pages[destination_thread] = self.pages.pop(thread)
+                self.page_events.rename(thread, destination_thread)
             return f"renamed {destination_thread}\n"
         if name == "close":
             old = self.pages.pop(thread, None)
             if old:
                 await self._close_thread_pages(old)
+            self.page_events.discard(thread)
             # The HTTP handler arms this only after its success response is written.
             self._close_shutdown_pending = True
             return "closed\n"
@@ -431,6 +414,7 @@ class PatchrightRuntime:
                         result["failed"].append(item)
                     else:
                         self.pages.pop(managed_thread, None)
+                        self.page_events.discard(managed_thread)
                         result["closed"].append(item)
             # The HTTP handler arms this only after its success response is written.
             if not result["failed"]:

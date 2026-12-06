@@ -103,6 +103,7 @@ class LocalBridgeClient:
     def _tool_error(self, name: str, exc: urllib.error.HTTPError) -> BridgeToolError:
         detail = exc.read().decode(errors="replace") or str(exc)
         code = None
+        page_events = ""
         try:
             parsed = json.loads(detail)
         except json.JSONDecodeError:
@@ -110,7 +111,10 @@ class LocalBridgeClient:
         else:
             detail = parsed.get("error") or detail
             code = ErrorCode(parsed["code"]) if parsed.get("code") else None
-        return BridgeToolError(backend_label=self.backend_label, tool_name=name, detail=str(detail), code=code)
+            page_events = parsed.get("page_events") or ""
+        return BridgeToolError(
+            backend_label=self.backend_label, tool_name=name, detail=str(detail), code=code, page_events=page_events
+        )
 
     def _tool_timeout(self, name: str, timeout_s: float) -> BridgeUnavailable:
         # The request reached a healthy bridge, so the browser may still apply it.

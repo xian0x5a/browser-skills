@@ -46,8 +46,12 @@ class BridgeIdentityUnproven(SurfAgentError):
 
 
 class BridgeToolError(SurfAgentError):
-    def __init__(self, *, backend_label: str, tool_name: str, detail: str, code: ErrorCode | None = None) -> None:
+    def __init__(
+        self, *, backend_label: str, tool_name: str, detail: str, code: ErrorCode | None = None, page_events: str = ""
+    ) -> None:
         self.detail = detail
+        # Lines reporting what the page did during the failed action; Thread prints them.
+        self.page_events = page_events
         super().__init__(f"{backend_label} bridge tool {tool_name} failed: {detail}", code=code)
 
 

@@ -18,7 +18,7 @@ Action output, the return value of `open`, `click`, `click_at`, `fill`, `upload`
 - `dialog <type> "<message>": dismissed` or `: accepted`: Surf answered an `alert`, `confirm`, `prompt` or `beforeunload` dialog; a dismissed `confirm` or `prompt` adds how to accept it. See [`accept_dialogs`](#threadaccept_dialogsprompt_textnone---contextmanagernone).
 - `navigated to <url>: HTTP <status>`: the page loaded a document with status 400 or above, such as a login wall (401), a block (403), a missing page (404) or a rate limit (429).
 
-Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action's error message ends with its page event lines: a dismissed confirm or an error page is often why a `wait()` timed out. Past 20 lines per page, one line counts the rest. An error page a new popup loads first is not reported.
+Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: a dismissed confirm or an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest. An error page a new popup loads first is not reported.
 
 ### `Thread(name='default')`
 
@@ -76,7 +76,7 @@ Navigation output; resets the emission baseline.
 
 ### `thread.accept_dialogs(prompt_text=None) -> ContextManager[None]`
 
-Surf dismisses every dialog a page opens, so a `confirm()` before a delete or a send cancels it, except `beforeunload`, which it accepts so the page can be left. Inside `with thread.accept_dialogs():`, Surf accepts the dialogs this thread's page opens during the actions this handle runs in the block, `wait()` and `sleep()` included; a prompt gets `prompt_text`, or its own default value when `None`. A dialog that opens between actions, or on another thread's page, is still dismissed. Nothing outlives the actions made in the block, even when the script dies inside it, and the block covers only the Python thread that entered it.
+Surf dismisses every dialog a page opens, so a `confirm()` before a delete or a send cancels it, except `beforeunload`, which it accepts so the page can be left. Inside `with thread.accept_dialogs():`, Surf accepts the dialogs this thread's page opens during the calls this handle makes in the block, `wait()` and `sleep()` included; a prompt gets `prompt_text`, or its own default value when `None`. A dialog that opens between calls, or on another thread's page, is still dismissed. Nothing outlives the calls made in the block, even when the script dies inside it, and the block covers only the Python thread that entered it.
 
 ```python
 thread.click("@e7")  # prints: Thread("shop"): dialog confirm "Delete this order?": dismissed; ...

@@ -17,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ..bridge_common import BridgeCodedError
+from ..bridge_common import BridgeCodedError, page_events_of
 
 BRIDGE_HOST = "127.0.0.1"
 # A wedged call must not keep a stopping bridge alive: uvicorn cancels it after this.
@@ -43,7 +43,7 @@ def create_bridge_server(runtime: Any, port: int) -> uvicorn.Server:
             result = await runtime.call_async(name, payload.get("args") or {})
         except Exception as exc:
             code = exc.code if isinstance(exc, BridgeCodedError) else None
-            body: dict[str, Any] = {"error": str(exc), "code": code}
+            body: dict[str, Any] = {"error": str(exc), "code": code, "page_events": page_events_of(exc)}
             return JSONResponse(body, status_code=500, background=BackgroundTask(finish, name))
         return JSONResponse({"result": result}, background=BackgroundTask(finish, name))
 

@@ -11,8 +11,8 @@ import shutil
 import sys
 
 USAGE = (
-    "Usage: python3 run.py FILE|- [script arguments...]\n"
-    "       python3 run.py --new-session [--name SLUG] [--ttl SECONDS]"
+    "Usage: python3 run.py [--with PACKAGES]... FILE|- [script arguments...]\n"
+    "       python3 run.py --new-session [--with PACKAGES]... [--name SLUG] [--ttl SECONDS]"
     " [--timeout SECONDS] - [arguments...]\n"
     "       python3 run.py --session ID [--timeout SECONDS] - [arguments...]\n"
     "       python3 run.py --session ID --reset\n"
@@ -23,6 +23,9 @@ USAGE = (
 SESSION_COMMAND = ["-m", "surf_agent.session"]
 SESSION_MODES = ("--new-session", "--session", "--kill-session", "--list-sessions")
 SESSION_VALUES = ("--name", "--ttl", "--timeout")
+# uv's spellings; each value goes to uv unchanged, so uv owns the package syntax
+# (comma lists, version specifiers, URLs). `--with=VALUE` is accepted as well.
+WITH_OPTIONS = ("--with", "-w")
 
 # Read by surf_agent.session so a detached worker re-enters this same dependency
 # resolution instead of trusting the temporary environment uv removes on exit.
@@ -79,6 +82,7 @@ def uv_python_command(requirements: list[str]) -> list[str] | None:
 class Invocation:
     session_mode: bool
     python_arguments: list[str]
+    with_packages: tuple[str, ...] = ()
 
 
 def positive_seconds(value: str, option: str) -> float | None:
@@ -108,10 +112,28 @@ def parse_arguments(arguments: list[str]) -> Invocation | None:
     """
     modes: list[str] = []
     values: dict[str, list[str]] = {}
+    with_packages: list[str] = []
     reset = False
     index = 0
-    while index < len(arguments) and arguments[index].startswith("--"):
+    while index < len(arguments):
         option = arguments[index]
+        if option.startswith("--with="):
+            package = option.removeprefix("--with=")
+            if not package:
+                print(f"--with expects a value.\n{USAGE}", file=sys.stderr, end="")
+                return None
+            with_packages.append(package)
+            index += 1
+            continue
+        if option in WITH_OPTIONS:
+            if index + 1 >= len(arguments):
+                print(f"{option} expects a value.\n{USAGE}", file=sys.stderr, end="")
+                return None
+            with_packages.append(arguments[index + 1])
+            index += 2
+            continue
+        if not option.startswith("--"):
+            break
         if option == "--reset":
             reset = True
             index += 1
@@ -146,7 +168,7 @@ def parse_arguments(arguments: list[str]) -> Invocation | None:
     timeout = (values.get("--timeout") or [None])[0]
     idle_timeout = (values.get("--ttl") or [None])[0]
     name = (values.get("--name") or [None])[0]
-    extras = rest or reset or timeout or idle_timeout or name
+    extras = rest or reset or timeout or idle_timeout or name or with_packages
 
     if mode == "--kill-session":
         if extras:
@@ -170,7 +192,15 @@ def parse_arguments(arguments: list[str]) -> Invocation | None:
             return None
         # A leading double dash stops option parsing, so the script keeps its own
         # arguments exactly as an ordinary Python run would receive them.
-        return Invocation(False, ["--", *rest])
+        return Invocation(False, ["--", *rest], tuple(with_packages))
+    if with_packages and mode != "--new-session":
+        # The interpreter already exists, so it could not import them.
+        print(
+            "--with applies when an interpreter is created: a session keeps the packages "
+            "it was created with, so pass them to --new-session.",
+            file=sys.stderr,
+        )
+        return None
 
     timeout_value = None
     if timeout is not None:
@@ -222,7 +252,7 @@ def parse_arguments(arguments: list[str]) -> Invocation | None:
         request["session"] = session
     if timeout_value is not None:
         request["timeout"] = timeout_value
-    return Invocation(True, run_request(request))
+    return Invocation(True, run_request(request), tuple(with_packages))
 
 
 def main():
@@ -233,7 +263,7 @@ def main():
     dependency = dependency_requirement()
     if dependency is None:
         return 2
-    uv_command = uv_python_command([dependency])
+    uv_command = uv_python_command([dependency, *invocation.with_packages])
     if uv_command is None:
         return 127
     environment = dict(os.environ)

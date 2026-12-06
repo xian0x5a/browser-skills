@@ -8,6 +8,8 @@ Read this for dependency or release-installation failures, or deliberate local d
 
 The launcher executes Python directly: file-relative imports, working directory, script arguments, stdin, exceptions and exit codes follow ordinary Python behavior. It does not process inline dependency metadata. Google Chrome is a separate prerequisite; see [browser runtime setup](patchright-backend.md#setup) for detection and executable overrides.
 
+Other packages come from `--with PACKAGES` among the leading options. Each value reaches `uv run --with` unchanged, so it takes uv's syntax: repeat the option or separate packages with commas (`--with pyyaml,six`), with version specifiers or URLs as uv accepts them; `-w PACKAGES` and `--with=PACKAGES` are the same option. It applies to the call that creates an interpreter, an ordinary run or `--new-session`. A session keeps the packages it was created with, so `--with` beside `--session`, `--kill-session` or `--list-sessions` is refused.
+
 ## Published runtime
 
 `runtime-revision`, beside `SKILL.md`, selects a full 40-character Git commit for the runtime dependency. Users update the skill; the launcher installs its matching runtime. The Google Search skill's launcher reads the same pin, so both skills share one runtime revision.

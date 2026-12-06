@@ -36,6 +36,8 @@ Choose one mode per task:
 - **Session** — the default for multi-step work: `run.py --new-session -` creates a session interpreter and reports its id, and later cells pass `--session ID`.
 - **Fresh interpreter** — `run.py FILE|-` starts a new interpreter for that call; suits a one-shot script. Import and initialize handles each time; write intermediate data to files when a later call needs it.
 
+Either mode runs the skill's own interpreter, which holds the standard library and `surf_agent`. Name any other package with `--with PACKAGES` ([uv's syntax](docs/launcher.md#dependencies-and-execution)) on the call that creates the interpreter: `--new-session` or a fresh run.
+
 A session is one Python process kept alive between calls, as in a notebook: each call is a cell. The first cell imports, binds `thread = Thread(name)` and opens the page; every later cell calls the bound `thread` and earlier helpers directly, with no import line. Create the session once and keep its id: `--new-session` prints it as the first stdout output of that call.
 
 ```bash

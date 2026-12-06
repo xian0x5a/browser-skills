@@ -30,6 +30,12 @@ pytestmark = pytest.mark.skipif(
 HUNG_AFTER_S = 90.0
 # Far under ACTION_TIMEOUT_MS (5 s): a held question must interrupt the call, not wait out its timeout.
 PROMPTLY_S = 2.0
+SLOW_BODY_DELAY_S = 0.15
+ABANDONED_CALL_GRACE_S = 1.5
+MUTATE_THEN_CONFIRM = (
+    "() => { document.body.dataset.count = String(Number(document.body.dataset.count || 0) + 1); "
+    "return confirm('Mutate?') }"
+)
 DIALOG_FLOOD_SIZE = 25
 REPORTED_PER_PAGE = 20
 
@@ -48,6 +54,8 @@ PAGES = {
 <button id="signin" onclick="window.open('/login.html', 'login', 'popup,width=400,height=400')">sign in</button>
 <button id="alert-soon" onclick="setTimeout(() => alert('Soon'), 200)">alert soon</button>
 <button id="confirm-soon" onclick="setTimeout(() => { document.body.dataset.seen = JSON.stringify(confirm('Later?')) }, 200)">confirm soon</button>
+<button id="navigate" onclick="if (confirm('Navigate?')) location.href = '/slow'">navigate</button>
+<button id="popup-finish" onclick="window.open('/finishing.html', 'finishing', 'popup,width=400,height=400')">popup finish</button>
 <a id="missing" href="/missing.html">missing</a>
 <a id="fine" href="/plain.html">fine</a>""" % {"flood": DIALOG_FLOOD_SIZE},
     "/login.html": """<title>Login</title>
@@ -58,6 +66,9 @@ PAGES = {
     "/closing.html": """<title>Closing</title>
 <script>setTimeout(() => { if (confirm('Done?')) window.close() }, 600)</script>""",
     "/alerting.html": "<title>Alerting</title><script>alert('Session expired')</script>",
+    "/onload-confirm.html": "<title>OnLoad</title><script>confirm('Load?')</script>",
+    "/finishing.html": """<title>Finishing</title>
+<button id="finish" onclick="if (confirm('Finish?')) { alert('Token expired!'); window.close() }">finish</button>""",
     "/plain.html": "<title>Plain</title>plain",
 }
 
@@ -72,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
+        if self.path == "/slow":
+            self.send_slow_page()
+            return
         template = PAGES.get(self.path.split("?")[0])
         if template is None:
             self.send_error(404)
@@ -82,6 +96,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def send_slow_page(self):
+        # Headers first, the body later: the answer must wait for domcontentloaded, not for the response head.
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        time.sleep(SLOW_BODY_DELAY_S)
+        self.wfile.write(b"<title>Slow</title><script>alert('Alert!'); confirm('Step 2?')</script>")
+        self.close_connection = True
 
     def log_message(self, *_args):
         pass
@@ -257,7 +282,7 @@ def test_a_click_on_a_confirm_raises_dialog_open_promptly_and_the_page_stays_unr
         asked = ask_confirm(runtime)
         assert time.monotonic() - started < PROMPTLY_S
         assert 'confirm "Delete it?"' in str(asked)
-        assert "do not repeat this call" in str(asked)
+        assert str(asked).endswith("This call stopped at the question, and part of it may have run: after answering, check the page before repeating it.")
         assert not any(entry.startswith("resolved") for entry in REQUEST_LOG)
 
 
@@ -286,7 +311,7 @@ def test_while_a_question_is_held_other_calls_fail_without_running(launch, site,
         with pytest.raises(BridgeCodedError) as blocked:
             runtime.call(command, {"thread": "app", **args})
         assert blocked.value.code == ErrorCode.DIALOG_OPEN
-        assert "did not run" in str(blocked.value)
+        assert str(blocked.value).endswith("This call did not run: repeat it after answering.")
         assert time.monotonic() - started < PROMPTLY_S
 
 
@@ -348,13 +373,13 @@ def test_a_question_a_timer_opens_after_the_action_interrupts_the_next_call(laun
             runtime.call(command, {"thread": "app", **args})
         assert interrupted.value.code == ErrorCode.DIALOG_OPEN
         assert 'confirm "Later?"' in str(interrupted.value)
-        assert "repeat it after answering" in str(interrupted.value)
+        assert str(interrupted.value).endswith("This call stopped at the question, and part of it may have run: after answering, check the page before repeating it.")
         assert time.monotonic() - started < PROMPTLY_S + 1.0
         answer(runtime, True)
         assert page_saw(runtime) is True
 
 
-def test_a_popups_question_blocks_its_opener_and_the_opener_can_answer_it(launch, site):  # noqa: F811
+def test_a_popups_question_blocks_its_opener_and_only_the_popups_own_thread_can_answer_it(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup question"):
         open_dialogs_page(runtime, site)
@@ -363,8 +388,12 @@ def test_a_popups_question_blocks_its_opener_and_the_opener_can_answer_it(launch
         with pytest.raises(BridgeCodedError) as blocked:
             runtime.call("eval", {"thread": "app", "code": "() => 1"})
         assert blocked.value.code == ErrorCode.DIALOG_OPEN
-        assert "app/1" in str(blocked.value)
-        assert answer(runtime, True, thread="app").splitlines()[0] == 'answered confirm "Popup asks?": accepted'
+        assert 'Thread("app/1").answer_dialog(' in str(blocked.value)
+        with pytest.raises(RuntimeError) as not_asking:
+            answer(runtime, True, thread="app")
+        assert not isinstance(not_asking.value, BridgeCodedError)
+        assert 'Thread("app/1").answer_dialog(' in str(not_asking.value)
+        assert answer(runtime, True, thread="app/1").splitlines()[0] == 'answered confirm "Popup asks?": accepted'
         assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
 
 
@@ -392,7 +421,7 @@ def test_rename_thread_moves_a_held_question_to_the_new_name(launch, site):  # n
         assert answer(runtime, True, thread="b").splitlines()[0] == 'answered confirm "Delete it?": accepted'
 
 
-def test_answering_from_the_opener_a_question_whose_handler_closes_the_popup_succeeds(launch, site):  # noqa: F811
+def test_answering_on_the_popups_own_thread_a_question_whose_handler_closes_it_succeeds(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup closing after its answer"):
         open_dialogs_page(runtime, site)
@@ -402,5 +431,85 @@ def test_answering_from_the_opener_a_question_whose_handler_closes_the_popup_suc
             runtime.call("sleep", {"thread": "app", "milliseconds": 3000})
         assert asked.value.code == ErrorCode.DIALOG_OPEN
         assert 'confirm "Done?"' in str(asked.value)
-        assert answer(runtime, True, thread="app").splitlines()[0] == 'answered confirm "Done?": accepted'
+        assert answer(runtime, True, thread="app/1").splitlines()[0] == 'answered confirm "Done?": accepted'
         assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
+
+
+def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_after_close(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "abandoned open"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("open", {"thread": "app", "url": f"{site}/onload-confirm.html"})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        runtime.call("close", {"thread": "app"})
+        time.sleep(ABANDONED_CALL_GRACE_S)
+        assert json.loads(runtime.call("state", {"thread": "app"}))["open"] is False
+
+
+def test_an_answer_that_navigates_to_a_slow_page_owns_that_pages_events_and_question(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then slow page"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime, "#navigate")
+        with pytest.raises(BridgeCodedError) as chained:
+            answer(runtime, True)
+        assert chained.value.code == ErrorCode.DIALOG_OPEN
+        assert 'confirm "Step 2?"' in str(chained.value)
+        assert 'dialog alert "Alert!": dismissed' in page_events_of(chained.value)
+
+
+def test_answering_on_a_popup_reports_the_popups_own_page_events(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup answer events"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#popup-finish")
+        assert 'confirm "Finish?"' in str(ask_confirm(runtime, "#finish", thread="app/1"))
+        output = answer(runtime, True, thread="app/1")
+        assert 'dialog alert "Token expired!": dismissed' in output
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [("answer-dialog", {"accept": True}), ("snapshot", {})],
+    ids=["answer-dialog", "snapshot"],
+)
+def test_a_closed_popup_thread_raises_page_closed_while_its_opener_holds_a_question(launch, site, command, args):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "closed popup in a blocked family"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#signin")
+        try:
+            runtime.call("click", {"thread": "app/1", "uid": "#expire"})
+        except BridgeCodedError as failure:
+            assert failure.code == ErrorCode.PAGE_CLOSED
+        ask_confirm(runtime)
+        with pytest.raises(BridgeCodedError) as closed:
+            runtime.call(command, {"thread": "app/1", **args})
+        assert closed.value.code == ErrorCode.PAGE_CLOSED
+
+
+def test_an_eval_whose_code_asks_says_to_check_the_page_and_ran_once_after_the_answer(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "eval that asks"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("eval", {"thread": "app", "code": MUTATE_THEN_CONFIRM})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        assert 'confirm "Mutate?"' in str(asked.value)
+        assert "check the page before repeating it" in str(asked.value)
+        answer(runtime, True)
+        count = runtime.call("eval", {"thread": "app", "code": "() => document.body.dataset.count"})
+        assert json.loads(count) == "1"
+
+
+def test_back_after_an_answered_on_load_question_stays_on_that_page(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "back after on-load question"):
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("open", {"thread": "fresh", "url": f"{site}/onload-confirm.html"})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        answer(runtime, True, thread="fresh")
+        output = runtime.call("back", {"thread": "fresh"})
+        assert "about:blank" not in output
+        assert f"{site}/onload-confirm.html" in output

@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 ## Goal
@@ -83,4 +83,11 @@ Code lives in `packages/surf-agent/src/surf_agent/backends/patchright/page_event
 
 ## Outcomes & Retrospective
 
-(To fill when the work lands.)
+Shipped: a `confirm` or `prompt` on a thread's page is held; the call that met it raises `dialog_open` and is cancelled; the thread and its popup threads fail fast until the asking thread calls `answer_dialog()`; the answer settles on the resumed handler and the page it navigated to. `accept_dialogs()` is gone; alerts, `beforeunload` and error pages keep #96's reporting. ADR 0014 replaces ADR 0013.
+
+Known gaps, filed: a form the answer submits navigates after `answer_dialog` returns (#98); a popup opened just before the question is announced by the next call (#99); `back()` after a new thread's first page asked on load reaches `about:blank` (#100). Inherent: Patchright's driver can finish an interrupted `fill` or `type_text` after the answer, so the error tells the agent to check the page.
+
+Lessons:
+- Letting interrupted work run on was the first design's main flaw: it acted unlocked and made "do not repeat" unprovable. Cancelling, and telling the agent what Surf cannot know, was simpler and correct.
+- Same-site popups share their opener's renderer thread, so a page-level freeze is a family-level freeze.
+- Three review rounds on one spot (blank history entry) said stop patching: reverting and filing beat a third fix.

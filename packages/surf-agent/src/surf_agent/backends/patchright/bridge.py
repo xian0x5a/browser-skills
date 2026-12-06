@@ -732,8 +732,10 @@ class PatchrightRuntime:
             # Navigate here rather than handing the URL to Target.createTarget: the target
             # appears before that navigation commits, so the page came back without its URL
             # or content, and under Patchright 1.60 never left about:blank (issue #38).
-            await self._maybe_await(page.goto(url, wait_until="domcontentloaded"))
+            await self._maybe_await(page.goto(url, wait_until="commit"))
+            # Before the page can run a script: a question it asks on load stops this call.
             await self._forget_blank_history_entry(page)
+            await self._maybe_await(page.wait_for_load_state("domcontentloaded"))
         return slot
 
     async def _adopt_if_popup(self, page: Any) -> None:

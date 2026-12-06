@@ -22,6 +22,7 @@ from .constants import CONTEXT_RESTART_REQUIRED
 from .launch_args import STARTUP_PAGE_ARG, capture_default_args, profile_launch_args
 from .last_session import forget_last_session
 from .network_capture import NetworkCapture
+from .page_events import DialogAcceptance, PageEvents
 from .saved_zoom import clear_saved_zoom
 from .server import create_bridge_server
 from .tabs import PopupTracker, close_tab, list_tabs
@@ -99,9 +100,11 @@ NO_STARTUP_WINDOW_ARG = "--no-startup-window"
 BLANK_PAGE_URL = "about:blank"
 # Read-only snapshots and commands that lock the threads they touch themselves.
 COMMANDS_WITHOUT_THREAD_LOCK = frozenset({"list", "state", "close-matching", "rename-thread"})
-# Commands whose output reports an action, and so also the popups it opened. JSON
-# output and page text never carry them: they would no longer parse, or read as page.
-# Nor does focus: Thread.focus() drops its output, and focusing opens no popup.
+# Commands whose output reports an action: one status line, then a line for each thing
+# the page did that the agent would not otherwise see, such as a popup it opened, a dialog
+# Surf answered or an error page it loaded. JSON output and page text never carry those
+# lines: they would no longer parse, or read as page. Nor does focus: Thread.focus()
+# drops its output, and focusing opens no popup.
 ACTION_COMMANDS = frozenset(
     {"new", "open", "back", "click", "click-at", "fill", "upload", "type", "press", "scroll", "sleep", "wait-for"}
 )
@@ -112,6 +115,15 @@ HISTORY_NAVIGATION_PENDING_MESSAGE = "History cannot be pruned"
 LAUNCH_TIMEOUT_MS = 30_000
 # Chrome reports 90% zoom as 0.8999999761581421, so compare with a tolerance.
 ZOOM_TOLERANCE = 1e-3
+
+
+def dialog_acceptance_from(args: dict[str, Any]) -> DialogAcceptance | None:
+    if args.get("accept_dialogs") is not True:
+        return None
+    prompt_text = args.get("prompt_text")
+    if prompt_text is not None and not isinstance(prompt_text, str):
+        raise RuntimeError("prompt_text must be a string")
+    return DialogAcceptance(prompt_text)
 
 
 class PatchrightRuntime:
@@ -131,6 +143,9 @@ class PatchrightRuntime:
         self.browser_or_context: Any | None = None
         self.pages: dict[str, PageSlot] = {}
         self.network = NetworkCapture()
+        self.page_events = PageEvents(self._dialog_acceptance_for)
+        # Per thread, while one of its calls asked to accept dialogs; absent, Surf dismisses them.
+        self._dialog_acceptance: dict[str, DialogAcceptance] = {}
         # Never reset: a runtime launches at most one browser (see _stopping below).
         self._popups = PopupTracker(lambda: self._context().browser.new_browser_cdp_session())
         self._next_page_id = 1
@@ -182,9 +197,15 @@ class PatchrightRuntime:
                 return await self._call_async(name, args)
             thread = str(args.get("thread") or "default")
             async with self._thread_lock(thread):
-                if name in ACTION_COMMANDS:
-                    return await self._act_and_announce_popups(name, args, thread)
-                return await self._call_async(name, args)
+                acceptance = dialog_acceptance_from(args)
+                if acceptance is not None:
+                    self._dialog_acceptance[thread] = acceptance
+                try:
+                    if name in ACTION_COMMANDS:
+                        return await self._act_and_announce(name, args, thread)
+                    return await self._call_async(name, args)
+                finally:
+                    self._dialog_acceptance.pop(thread, None)
         except BridgeCodedError:
             raise
         except Exception as exc:
@@ -198,13 +219,20 @@ class PatchrightRuntime:
         finally:
             self._calls_in_flight -= 1
 
-    async def _act_and_announce_popups(self, name: str, args: dict[str, Any], thread: str) -> str:
+    async def _act_and_announce(self, name: str, args: dict[str, Any], thread: str) -> str:
         root = self._root_of(thread)
         root_target_id = self._target_id_of(root)
         recorded = self._popups.recorded_popups_of(root_target_id) if root_target_id else set()
         output = await self._call_async(name, args)
         await self._wait_for_popups_adopted_since(root, recorded)
-        return output + self._announce_popups(root)
+        # The page as it is now: the action may have replaced a page a human closed.
+        slot = self.pages.get(thread)
+        page_events = self.page_events.drain(slot.page) if slot is not None else ""
+        return output + page_events + self._announce_popups(root)
+
+    def _dialog_acceptance_for(self, page: Any) -> DialogAcceptance | None:
+        thread = next((name for name, slot in self.pages.items() if slot.page is page), None)
+        return self._dialog_acceptance.get(thread) if thread is not None else None
 
     async def _wait_for_popups_adopted_since(self, root: str, recorded: set[str]) -> None:
         # Patchright's click does not always wait for the popup it opened, and reports a
@@ -298,6 +326,7 @@ class PatchrightRuntime:
             )
         )
         self.network.attach(self.browser_or_context)
+        self.page_events.attach(self.browser_or_context)
         self.browser_or_context.on("page", self._adopt_if_popup)
         self.browser_or_context.on("page", lambda page: page.on("close", self._on_page_closed))
 
@@ -311,6 +340,7 @@ class PatchrightRuntime:
         self.browser_or_context = None
         self.pages.clear()
         self.network = NetworkCapture()
+        self.page_events = PageEvents(self._dialog_acceptance_for)
         self._cancel_shutdown_request()
         return "stopped\n"
 

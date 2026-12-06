@@ -532,6 +532,8 @@ def test_lifecycle_actions_clear_snapshot_and_observation_identity(monkeypatch, 
 
     agent = Mock()
     agent.browser_backend.close.return_value = 0
+    agent.browser_backend.open.return_value = "opened https://example.test/\n"
+    agent.browser_backend.back.return_value = "opened https://example.test/\n"
     monkeypatch.setattr("surf_agent.thread._create_agent", lambda name: agent)
     thread = Thread("research")
     before = capture("".join(f"stable line {index}\n" for index in range(220)))

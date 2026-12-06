@@ -10,7 +10,15 @@ Each method is a heading holding its exact call signature, so one grep returns i
 
 Targets: with Patchright, `target` is `@<ref>` for a ref the latest snapshot printed (`[ref=e12]` → `@e12`) or a CSS selector; any other `@` name is refused as stale. Use targets from observed page state.
 
-Except `emit()`, methods return values without printing. Use explicit `print()` for values worth reporting; avoid exposing secrets from evaluation, snapshots, or cookie data.
+Except `emit()` and the page event lines of action output, methods return values without printing. Use explicit `print()` for values worth reporting; avoid exposing secrets from evaluation, snapshots, or cookie data.
+
+Action output, the return value of `open`, `click`, `click_at`, `fill`, `upload`, `type_text`, `press`, `scroll`, `wait`, `sleep` and `back`, is one status line such as `clicked`, then a page event line for each thing the page did that the script would not otherwise see:
+
+- `opened popup Thread("<name>/<n>"): <url>`: the thread's page, or one of its popups, opened a popup.
+- `dialog <type> "<message>": dismissed` or `: accepted`: Surf answered an `alert`, `confirm`, `prompt` or `beforeunload` dialog; see [`accept_dialogs`](#threadaccept_dialogsprompt_textnone---contextmanagernone).
+- `navigated to <url>: HTTP <status>`: the page loaded a document with status 400 or above, such as a login wall (401), a block (403), a missing page (404) or a rate limit (429).
+
+Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. Past 20 lines per page, one line counts the rest.
 
 ### `Thread(name='default')`
 
@@ -65,6 +73,16 @@ Pauses for a fixed nonnegative number of milliseconds. Prefer `wait()` on a page
 ### `thread.back() -> str`
 
 Navigation output; resets the emission baseline.
+
+### `thread.accept_dialogs(prompt_text=None) -> ContextManager[None]`
+
+Surf dismisses every dialog a page opens, so a `confirm()` before a delete or a send cancels it, except `beforeunload`, which it accepts so the page can be left. Inside `with thread.accept_dialogs():`, Surf accepts the dialogs this thread's page opens while a call through this handle runs, `wait()` and `sleep()` included; a prompt gets `prompt_text`, or its own default value when `None`. A dialog that opens between calls, or on another thread's page, is still dismissed. Nothing stays set once the block exits, even when the script dies inside it.
+
+```python
+thread.click("@e7")  # prints: Thread("shop"): dialog confirm "Delete this order?": dismissed; ...
+with thread.accept_dialogs():
+    thread.click("@e7")
+```
 
 ### `thread.text(target=None) -> str`
 

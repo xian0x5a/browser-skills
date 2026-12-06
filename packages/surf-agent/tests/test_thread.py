@@ -12,7 +12,7 @@ import pytest
 
 from surf_agent.backends.local_bridge import LocalBridgeBackend
 from surf_agent.snapshots import SnapshotCapture
-from surf_agent.errors import SurfAgentError
+from surf_agent.errors import BridgeToolError, SurfAgentError
 from surf_agent.thread import Thread
 
 
@@ -805,3 +805,21 @@ def test_action_output_is_split_only_on_newlines(monkeypatch: pytest.MonkeyPatch
     Thread("research").click("@button")
 
     assert capsys.readouterr().err == 'Thread("research"): dialog alert "a\u2028b": dismissed\n'
+
+
+def test_failed_action_prints_its_page_events_and_reraises_the_same_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = BridgeToolError(backend_label="Stub", tool_name="click", detail="boom", page_events="dialog alert \"x\": dismissed\n")
+
+    class FailingBackend(FakeBackend):
+        def click(self, target: str) -> str:
+            raise error
+
+    use_backend(monkeypatch, FailingBackend([], []))
+
+    with pytest.raises(BridgeToolError) as raised:
+        Thread("research").click("@button")
+
+    assert raised.value is error
+    assert capsys.readouterr().err == 'Thread("research"): dialog alert "x": dismissed\n'

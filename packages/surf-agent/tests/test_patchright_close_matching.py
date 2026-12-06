@@ -18,7 +18,7 @@ from surf_agent.backends.patchright.bridge import PatchrightRuntime
 from surf_agent.backends.patchright.constants import CONTEXT_RESTART_REQUIRED
 from surf_agent.runtime import SurfAgent
 from surf_agent import Browser
-from surf_agent.errors import BridgeIdentityUnproven, BridgeUnavailable, SurfAgentError
+from surf_agent.errors import BridgeIdentityUnproven, BridgeToolError, BridgeUnavailable, SurfAgentError
 
 
 class Page:
@@ -239,6 +239,24 @@ def test_bridge_tool_error_traceback_omits_the_http_transport(tmp_path: Path) ->
     rendered = "".join(traceback.format_exception(raised.value))
     assert "HTTPError" not in rendered
     assert "bridge failed" in rendered
+
+def test_bridge_error_reply_carries_page_events_apart_from_the_detail(tmp_path: Path) -> None:
+    client = local_client(tmp_path)
+    reply = {"error": "wait timed out", "code": "wait_timeout", "page_events": "x\n"}
+    http_error = urllib.error.HTTPError(
+        "http://127.0.0.1:9555/call", 500, "Internal Server Error", hdrs=None, fp=BytesIO(json.dumps(reply).encode())
+    )
+
+    with (
+        patch.object(client, "_health_ok", return_value=True),
+        patch("surf_agent.backends.local_bridge.urllib.request.urlopen", side_effect=http_error),
+        pytest.raises(BridgeToolError) as raised,
+    ):
+        client.call_tool_if_running("wait-for", {"thread": "main"})
+
+    assert raised.value.page_events == "x\n"
+    assert raised.value.detail == "wait timed out"
+
 
 def test_patchright_health_proves_the_configured_profile_identity(
     tmp_path: Path,

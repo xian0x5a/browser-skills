@@ -12,7 +12,7 @@ from threading import Thread
 
 import pytest
 
-from surf_agent.backends.bridge_common import BridgeCodedError
+from surf_agent.backends.bridge_common import BridgeCodedError, page_events_of
 from surf_agent.errors import ErrorCode
 from test_patchright_screenshot_zoom import fails_if_still_running_after, launch  # noqa: F401
 
@@ -34,10 +34,13 @@ PAGES = {
 <button id="overwrite" onclick="setTimeout(() => { if (confirm('Overwrite?')) document.title = 'Saved' }, 200)">overwrite</button>
 <button id="silent" onclick="alert('')">silent</button>
 <button id="signin" onclick="window.open('/login.html', 'login', 'popup,width=400,height=400')">sign in</button>
+<button id="alert-soon" onclick="setTimeout(() => alert('Soon'), 200)">alert soon</button>
+<button id="confirm-soon" onclick="setTimeout(() => { document.body.dataset.seen = JSON.stringify(confirm('Later?')) }, 200)">confirm soon</button>
 <a id="missing" href="/missing.html">missing</a>
 <a id="fine" href="/plain.html">fine</a>""" % {"flood": DIALOG_FLOOD_SIZE},
     "/login.html": """<title>Login</title>
-<button id="expire" onclick="alert('Expired'); window.close()">expire</button>""",
+<button id="expire" onclick="alert('Expired'); window.close()">expire</button>
+<button id="expire-soon" onclick="setTimeout(() => { alert('Expired'); window.close() }, 50)">expire soon</button>""",
     "/plain.html": "<title>Plain</title>plain",
 }
 
@@ -169,7 +172,7 @@ def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):  
         assert lines[-1] == f"{DIALOG_FLOOD_SIZE - REPORTED_PER_PAGE} more page events not shown"
 
 
-def test_a_failed_action_reports_its_page_events_in_the_error(launch, site):  # noqa: F811
+def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "failed wait"):
         open_dialogs_page(runtime, site)
@@ -177,7 +180,8 @@ def test_a_failed_action_reports_its_page_events_in_the_error(launch, site):  # 
         with pytest.raises(BridgeCodedError) as failure:
             runtime.call("wait-for", {"thread": "app", "text": "Saved", "timeoutMs": 1500})
         assert failure.value.code == ErrorCode.WAIT_TIMEOUT
-        assert 'dialog confirm "Overwrite?": dismissed' in str(failure.value)
+        assert "Overwrite?" not in str(failure.value)
+        assert 'dialog confirm "Overwrite?": dismissed' in page_events_of(failure.value)
 
 
 def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site):  # noqa: F811
@@ -189,7 +193,7 @@ def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site
             reported = runtime.call("click", {"thread": "app/1", "uid": "#expire"})
         except BridgeCodedError as failure:
             assert failure.code == ErrorCode.PAGE_CLOSED
-            reported = str(failure)
+            reported = page_events_of(failure)
         assert 'dialog alert "Expired": dismissed' in reported
 
 
@@ -198,3 +202,52 @@ def test_a_dialog_with_an_empty_message_is_still_quoted(launch, site):  # noqa: 
     with fails_if_still_running_after(HUNG_AFTER_S, "empty alert"):
         open_dialogs_page(runtime, site)
         assert 'dialog alert "": dismissed' in click(runtime, "#silent")
+
+
+def test_a_popup_that_closed_itself_between_calls_reports_its_dialog_beside_the_page_closed_error(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup closing on a timer"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#signin")
+        runtime.call("click", {"thread": "app/1", "uid": "#expire-soon"})
+        # The loop runs only during calls: let the timer fire and the popup close.
+        runtime.call("sleep", {"thread": "app", "milliseconds": 1000})
+        with pytest.raises(BridgeCodedError) as failure:
+            runtime.call("click", {"thread": "app/1", "uid": "#expire-soon"})
+        assert failure.value.code == ErrorCode.PAGE_CLOSED
+        assert 'dialog alert "Expired": dismissed' in page_events_of(failure.value)
+
+
+def test_recorded_lines_move_with_rename_thread(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "rename with pending lines"):
+        runtime.call("open", {"thread": "a", "url": f"{site}/dialogs.html"})
+        runtime.call("click", {"thread": "a", "uid": "#alert-soon"})
+        runtime.call("sleep", {"thread": "other", "milliseconds": 1000})
+        runtime.call("rename-thread", {"thread": "a", "destination_thread": "b"})
+        output = runtime.call("sleep", {"thread": "b", "milliseconds": 10})
+        assert 'dialog alert "Soon": dismissed' in output
+
+
+def test_a_closed_threads_lines_do_not_reach_a_new_thread_of_the_same_name(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "close with pending lines"):
+        runtime.call("open", {"thread": "a", "url": f"{site}/dialogs.html"})
+        runtime.call("click", {"thread": "a", "uid": "#alert-soon"})
+        runtime.call("sleep", {"thread": "other", "milliseconds": 1000})
+        runtime.call("close", {"thread": "a"})
+        output = runtime.call("open", {"thread": "a", "url": f"{site}/plain.html"})
+        assert "dialog" not in output
+
+
+def test_a_dialog_opening_during_a_non_action_call_is_accepted_when_that_call_asks(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "accept during a non-action call"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#confirm-soon")
+        # eval is not an action; its promise keeps the call open while the timer fires.
+        runtime.call(
+            "eval",
+            {"thread": "app", "accept_dialogs": True, "code": "() => new Promise(done => setTimeout(done, 800))"},
+        )
+        assert page_saw(runtime) is True

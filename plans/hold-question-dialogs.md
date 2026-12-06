@@ -1,0 +1,68 @@
+---
+status: open
+---
+
+## Goal
+
+Issue #97: when a page asks a question (`confirm()` or `prompt()`), Surf holds the dialog open, stops the agent's cell with a `dialog_open` error, and lets the agent answer it with `thread.answer_dialog(accept=...)`. The page then resumes where `confirm()` left off, so the action runs once and the answer is the one the agent chose after reading the question.
+
+## Intention
+
+PR #96 (merged) answers every dialog itself by dismissing it and only reports the answer. That is wrong when Cancel is the destructive answer (`if (confirm("Save before closing?")) save(); closeEditor();`), and redoing the action inside `accept_dialogs()` also accepts chained confirms the agent never read. The user chose to interrupt the cell, then chose option A (answer the held dialog) over B (dismiss, then redo) after advice from Gemini Carbon (for B) and Claude Fable (for A); see Decisions.
+
+## Scope & Constraints
+
+- Only `confirm` and `prompt` on a page a thread holds are held. `alert`, `beforeunload`, and any dialog on a page no thread holds yet keep #96's behavior: answered at once (dismiss; accept `beforeunload`) and reported as a page event line.
+- Error pages stay report-only.
+- Remove `thread.accept_dialogs()` and its plumbing (superseded; user rule: remove superseded code, no compatibility path). Scripts that expect a known question answer it in code by catching `dialog_open`.
+- ADR 0014 replaces ADR 0013 (delete 0013; list its approach under Considered Options).
+- Live checks use local pages only (never Google; see AGENTS.md). Headed checks run under `xvfb-run`, never on the user's display.
+- Pin `skills/browser/runtime-revision` in the commit after the last `packages/` commit, push both together.
+
+## Design
+
+Code lives in `packages/surf-agent/src/surf_agent/backends/patchright/page_events.py` (dialog answering, holding, page event lines) and `bridge.py` (calls, locks, popups).
+
+1. **Hold.** The context `dialog` listener holds a `confirm`/`prompt` whose page a thread holds: it stores the dialog as that thread's held dialog and wakes any call of that thread waiting on "a question was held". It answers nothing.
+2. **Interrupt.** Every thread-locked call (actions, `wait`, `sleep`, and reads such as `snapshot`, `text`, `eval`, `screenshot`) races its work against "a question was held on this thread". If the question wins, the call raises `BridgeCodedError(DIALOG_OPEN, ...)` at once with the dialog's type, message and, for a prompt, its default value, plus the page event lines recorded so far (beside the error). The abandoned work keeps running inside Patchright until the answer or its own timeout (`ACTION_TIMEOUT_MS`); its result is consumed silently.
+3. **Fail fast.** While a thread has a held dialog, every thread-locked call except `answer-dialog` and `close` raises `dialog_open` before touching the page (the page is frozen: `evaluate`, `screenshot` and `aria_snapshot` hang; `title()` returns `''` at once). `list` and `state` keep working.
+4. **Answer.** `answer-dialog` (args `accept: bool`, `prompt_text: str | None`) is an action command: it answers the held dialog (a prompt gets `prompt_text`, or its default value when None, since Chrome answers `""` otherwise), then waits until the page responds again: `page.evaluate` returns once the resumed handler finishes, or fails with "Execution context was destroyed" when the handler navigated, after which it waits for `domcontentloaded`. The generic race from step 2 turns a chained question into `dialog_open` again. Output: `answered <type> "<message>": accepted|dismissed`, then page event lines and popup announcements as for any action. No held dialog: raise a plain error saying so (a person may have answered it in the window).
+5. **Release.** A held dialog is cleared when: the agent answers it; its page closes (page `close` event); a person answers it in the window (context `dialogclosed` for a dialog Surf did not answer: record `dialog <type> "<message>": answered in the window`); the thread is closed (`close`, `close-matching`: closing the page is enough, verified by Fable: `page.close()` works while held); the bridge stops. `rename-thread` moves it with the thread. If Surf's answer fails because the dialog is already gone, raise `outcome_unknown`.
+6. **Client.** `ErrorCode.DIALOG_OPEN = "dialog_open"`; `Thread.answer_dialog(accept: bool, *, prompt_text: str | None = None) -> str` (action output, printed page events like other actions); remove `accept_dialogs`, `accepting_dialogs`, `_PerThreadArgs` and the bridge's acceptance.
+
+## Work Plan
+
+1. Bridge and client: steps 1-4 and 6. Verify with a runtime probe (`/tmp` script driving `PatchrightRuntime`): confirm held, click raises `dialog_open` within ~100 ms, other calls fail fast, answer accepts and the page saw true, chained confirm raises again, navigation after answer reports its 404, prompt default and text.
+2. Release paths (step 5). Verify page close, thread close, rename, stop. Verify the person-answers path headed under `xvfb-run` with `xdotool key Return`.
+3. Docs: `skills/browser/SKILL.md` dialog paragraph, `skills/browser/docs/python-api.md` (`answer_dialog` section, `dialog_open` in Errors, action output lines, drop `accept_dialogs`), ADR 0014 replacing 0013, glossary check.
+4. Tests by an independent agent (live: `tests/test_patchright_page_events.py`; unit: `tests/test_thread.py`), replacing the `accept_dialogs` tests.
+5. Independent review (Gemini Carbon); fix real findings.
+6. Pin runtime, push, open PR (`Closes #97`).
+
+## Validation
+
+- `cd packages/surf-agent && uv run pytest -q` (non-live) passes.
+- `SURF_TEST_LIVE_PATCHRIGHT=1 uv run pytest -q tests/test_patchright_page_events.py tests/test_thread.py tests/test_patchright_close_matching.py` and the popup/primitives live files pass.
+- Headed person-answers check under `xvfb-run` recorded in Progress.
+
+## Progress
+
+- 2026-12-06: Issue #97 opened; branch `feat/hold-question-dialogs` from `main` at f7f31f0 (#96 merged). Probes done (see Surprises).
+
+## Surprises & Discoveries
+
+- With a listener that holds the dialog, `locator.click(timeout=5000)` raises `TimeoutError` at 5 s and the dialog stays open; answering later still lets the handler finish.
+- `dialog.accept()` returns ~2 ms before the page resumes; a chained confirm opens ~3 ms after the answer; `evaluate` sent after the answer returns only when the handler finishes (800 ms busy loop: returned after it), or raises "Execution context was destroyed" right after a navigation commits.
+- Answering through a separate CDP session fails with "No dialog is showing", so it cannot stand in for a person; use headed Chrome under Xvfb.
+- Fable verified under Xvfb: headed Chrome draws the held dialog as a real modal with OK and Cancel, it survives another tab taking the foreground, other tabs stay responsive, and `page.close()` works while it is held.
+
+## Decisions
+
+- **A: hold the dialog, the agent answers it.** Chosen by the user. Only A answers the question the page actually asked, once, after the agent read it.
+- **B: dismiss at once, raise `dialog_dismissed`, redo inside `accept_dialogs()`.** Rejected: dismissing is destructive when Cancel discards (Carbon's own example), redoing repeats side effects done before `confirm()`, and blanket acceptance answers chained questions unread (Fable). Carbon scored B 4.50 vs A 2.55 on frozen-page risk and simplicity; steps 2-4 of the design answer those: the call returns at once, other calls fail fast, and the answer settles and re-raises on a chained question.
+- **Report-only, cell keeps running (PR #96).** Superseded: the agent learns of a cancelled action only after the rest of the cell ran on the wrong belief.
+- **Keep `accept_dialogs()` for bulk known confirms.** Rejected: superseded; a script can catch `dialog_open` and call `answer_dialog` in the same cell.
+
+## Outcomes & Retrospective
+
+(To fill when the work lands.)

@@ -33,6 +33,7 @@ PAGES = {
 <button id="flood" onclick="for (let i = 0; i < %(flood)d; i++) alert('n' + i)">flood</button>
 <button id="overwrite" onclick="setTimeout(() => { if (confirm('Overwrite?')) document.title = 'Saved' }, 200)">overwrite</button>
 <button id="silent" onclick="alert('')">silent</button>
+<button id="alerting" onclick="window.open('/alerting.html', 'w', 'popup,width=400,height=400')">alerting</button>
 <button id="signin" onclick="window.open('/login.html', 'login', 'popup,width=400,height=400')">sign in</button>
 <button id="alert-soon" onclick="setTimeout(() => alert('Soon'), 200)">alert soon</button>
 <button id="confirm-soon" onclick="setTimeout(() => { document.body.dataset.seen = JSON.stringify(confirm('Later?')) }, 200)">confirm soon</button>
@@ -41,6 +42,7 @@ PAGES = {
     "/login.html": """<title>Login</title>
 <button id="expire" onclick="alert('Expired'); window.close()">expire</button>
 <button id="expire-soon" onclick="setTimeout(() => { alert('Expired'); window.close() }, 50)">expire soon</button>""",
+    "/alerting.html": "<title>Alerting</title><script>alert('Session expired')</script>",
     "/plain.html": "<title>Plain</title>plain",
 }
 
@@ -251,3 +253,12 @@ def test_a_dialog_opening_during_a_non_action_call_is_accepted_when_that_call_as
             {"thread": "app", "accept_dialogs": True, "code": "() => new Promise(done => setTimeout(done, 800))"},
         )
         assert page_saw(runtime) is True
+
+
+def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup alerting on load"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#alerting")
+        output = runtime.call("scroll", {"thread": "app/1", "direction": "down"})
+        assert 'dialog alert "Session expired": dismissed' in output

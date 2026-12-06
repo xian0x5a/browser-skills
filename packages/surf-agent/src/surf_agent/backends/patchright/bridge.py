@@ -112,12 +112,9 @@ ACTION_COMMANDS = frozenset(
         "answer-dialog",
     }
 )
-# While a question (confirm or prompt) blocks a thread's family, its other calls fail at
-# once: reads of a frozen page hang, and an action would act behind the question's back.
-CALLS_ALLOWED_WHILE_ASKED = frozenset({"answer-dialog", "close", "focus"})
-# Actions a question can interrupt midway: the page continues them from the question once
-# answered, so repeating one would act twice. A wait interrupted by one just stops.
-CONTINUED_AFTER_ANSWER = ACTION_COMMANDS - {"sleep", "wait-for"}
+# Calls a question (confirm or prompt) neither blocks nor interrupts: focus shows a person
+# the question, and close gives up on its page.
+CALLS_UNSTOPPED_BY_QUESTIONS = frozenset({"close", "focus"})
 # Patchright's evaluate error when the page navigated away while it ran.
 NAVIGATED_AWAY_MESSAGE = "Execution context was destroyed"
 # Chrome's Page.resetNavigationHistory error while a back/forward navigation is pending.
@@ -198,9 +195,11 @@ class PatchrightRuntime:
             if name in COMMANDS_WITHOUT_THREAD_LOCK:
                 return await self._call_async(name, args)
             async with self._thread_lock(thread):
+                if name in CALLS_UNSTOPPED_BY_QUESTIONS:
+                    return await self._call_async(name, args)
                 if name in ACTION_COMMANDS:
                     return await self._act_and_announce(name, args, thread)
-                return await self._unless_asked(name, thread, lambda: self._call_async(name, args))
+                return await self._unless_asked(thread, lambda: self._call_async(name, args))
         except Exception as exc:
             failure = self._coded_error(exc, thread)
             if failure is exc:
@@ -229,7 +228,7 @@ class PatchrightRuntime:
             return output
 
         try:
-            output = await self._unless_asked(name, thread, act)
+            output = await self._unless_asked(thread, act)
         except Exception as exc:
             # A failed action reports its page events too: an error page is often why a
             # wait() timed out.
@@ -240,16 +239,19 @@ class PatchrightRuntime:
             raise failure from exc
         return output + self.page_events.drain(thread) + self._announce_popups(root)
 
-    async def _unless_asked(self, name: str, thread: str, work: Callable[[], Awaitable[str]]) -> str:
-        """work's output, unless a page of thread's family asks a question first: then fail at once (issue #97).
+    async def _unless_asked(self, thread: str, work: Callable[[], Awaitable[str]]) -> str:
+        """work's output, unless a page of thread's family asks a question first: then stop it (issue #97).
 
         The question freezes the page, so work would only finish once it is answered or time
-        out. Abandoned, it keeps running and its outcome is dropped: its output would no
-        longer be anyone's, and reporting its page events is left to the next action.
+        out. It is cancelled, so no step of Surf's own runs behind the agent's back, such as
+        open() reopening a window the agent closed meanwhile. What Patchright already sent
+        Chrome still runs once the question is answered, and its own steps, such as the
+        rest of a fill, run only if answered before their timeout: the agent checks the page.
         """
-        if name not in CALLS_ALLOWED_WHILE_ASKED and self.page_events.is_blocked(thread):
-            raise self.page_events.question_error(thread, "This call did not run; repeat it after answering.")
         task = asyncio.ensure_future(work())
+        # Retrieved, so a failure the question caused, such as a click timing out behind it,
+        # is not logged as never retrieved.
+        task.add_done_callback(lambda finished: finished.cancelled() or finished.exception())
         try:
             # Only a question asked from here on stops work: answer-dialog starts with one held.
             while True:
@@ -260,32 +262,32 @@ class PatchrightRuntime:
                     break
                 if task.done():
                     return task.result()
-        except BaseException:
+        finally:
             task.cancel()
-            raise
-        # Retrieved, so a failure the question caused, such as a click timing out behind it,
-        # is not logged as never retrieved.
-        task.add_done_callback(lambda finished: finished.cancelled() or finished.exception())
-        if name in CONTINUED_AFTER_ANSWER:
-            outcome = "This call reached the question; once answered, the page continues from there, so do not repeat this call."
-        else:
-            outcome = "This call stopped; repeat it after answering if still needed."
-        raise self.page_events.question_error(thread, outcome)
+        raise self.page_events.question_error(
+            thread, "This call stopped at the question, and part of it may have run: after answering, check the page before repeating it."
+        )
 
     async def _settle_after_answer(self, page: Any) -> None:
-        """Return once the page ran what the answer resumed, or navigated away."""
+        """Return once the page ran what the answer resumed: its handler, and the page it navigated to."""
         try:
-            # Evaluation waits for the page's main thread, which runs the resumed handler first.
             async with asyncio.timeout(ACTION_TIMEOUT_MS / 1000):
-                await self._maybe_await(page.evaluate("0"))
+                try:
+                    # Evaluation waits for the page's main thread, which runs the resumed handler first.
+                    await self._maybe_await(page.evaluate("0"))
+                except PlaywrightError as exc:
+                    if NAVIGATED_AWAY_MESSAGE not in str(exc):
+                        raise
+                    # The new page's own events and questions belong to this answer too.
+                    await self._maybe_await(page.wait_for_load_state("domcontentloaded"))
         except TimeoutError:
             raise BridgeCodedError(
-                ErrorCode.ACTION_TIMEOUT, f"answered, but the page has been busy for {ACTION_TIMEOUT_MS}ms since"
+                ErrorCode.ACTION_TIMEOUT,
+                f"answered, but the page has not settled in {ACTION_TIMEOUT_MS}ms since: it may still be running or loading",
             ) from None
         except PlaywrightError as exc:
-            # Settled too: the answer let the page go on to leave or close itself, as a
-            # sign-in popup does.
-            if NAVIGATED_AWAY_MESSAGE not in str(exc) and not self._is_closed_target_error(exc):
+            # Settled too: the answer let the page close itself, as a sign-in popup does.
+            if not self._is_closed_target_error(exc):
                 raise
 
     def _thread_holding(self, page: Any) -> str | None:
@@ -477,6 +479,13 @@ class PatchrightRuntime:
             return json.dumps(result, sort_keys=True) + "\n"
         if name == "scroll" and str(args.get("direction") or "down") not in {"up", "down", "top", "bottom"}:
             raise RuntimeError("scroll requires direction: up, down, top, or bottom")
+        if self._is_popup_thread(thread):
+            # Before any launch: only a popup a thread's page opens makes a popup thread.
+            if name == "new":
+                raise RuntimeError(f"new cannot create {thread}: popup threads come only from popups a thread's page opens")
+            slot = self.pages.get(thread)
+            if slot is None or not self._page_is_open(slot.page):
+                raise self._closed_popup_thread_error(thread)
         if name == "answer-dialog":
             accept = args.get("accept")
             prompt_text = args.get("prompt_text")
@@ -485,13 +494,9 @@ class PatchrightRuntime:
             page, answered = await self.page_events.answer(thread, accept=accept, prompt_text=prompt_text)
             await self._settle_after_answer(page)
             return answered + "\n"
-        if self._is_popup_thread(thread):
-            # Before any launch: only a popup a thread's page opens makes a popup thread.
-            if name == "new":
-                raise RuntimeError(f"new cannot create {thread}: popup threads come only from popups a thread's page opens")
-            slot = self.pages.get(thread)
-            if slot is None or not self._page_is_open(slot.page):
-                raise self._closed_popup_thread_error(thread)
+        # A frozen page would hang reads, and an action would act behind the question's back.
+        if name != "focus" and self.page_events.is_blocked(thread):
+            raise self.page_events.question_error(thread, "This call did not run: repeat it after answering.")
         await self._start_async()
         if name == "new":
             url = str(args.get("url") or BLANK_PAGE_URL)

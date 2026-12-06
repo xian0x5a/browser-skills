@@ -85,11 +85,9 @@ class PageEvents:
         assert asking is not None, "only a blocked thread has a question to report"
         dialog = self._questions[asking]
         whose = "the page" if asking == thread else f"the page of related thread {asking}, which can freeze this one too,"
-        accepting = "answer_dialog(accept=True, prompt_text=...)" if dialog.type == "prompt" else "answer_dialog(accept=True)"
         return BridgeCodedError(
             ErrorCode.DIALOG_OPEN,
-            f"{whose} waits for an answer to {self._question_text(dialog)}: "
-            f"answer it with {accepting} or answer_dialog(accept=False). {outcome}",
+            f"{whose} waits for an answer to {self._question_text(dialog)}: {self._how_to_answer(thread, asking)}. {outcome}",
         )
 
     @contextlib.contextmanager
@@ -103,20 +101,27 @@ class PageEvents:
             del self._question_watchers[thread]
 
     async def answer(self, thread: str, *, accept: bool, prompt_text: str | None) -> tuple[Any, str]:
-        """Answer the question blocking thread; the page that asked it and the line saying how."""
-        asking = self._asking_thread(thread)
-        if asking is None:
-            raise RuntimeError("no dialog is waiting for an answer on this thread or its related threads")
-        dialog = self._questions[asking]
+        """Answer the question thread's page asked; that page and the line saying how.
+
+        Only the thread that asked answers: the answer's page events and lock are its own.
+        """
+        dialog = self._questions.get(thread)
+        if dialog is None:
+            asking = self._asking_thread(thread)
+            if asking is None:
+                raise RuntimeError("no dialog is waiting for an answer on this thread")
+            raise RuntimeError(f"the dialog blocking this thread is on thread {asking}: {self._how_to_answer(thread, asking)}")
         if prompt_text is not None and not (accept and dialog.type == "prompt"):
             raise RuntimeError("prompt_text answers only an accepted prompt")
-        del self._questions[asking]
+        del self._questions[thread]
         try:
             if accept:
                 # Chrome answers a prompt with "" when no text is given, not with its default.
                 chosen_text = dialog.default_value if prompt_text is None else prompt_text
                 await dialog.accept(chosen_text)
             else:
+                # Unlike accept(), Patchright's dismiss() ignores a dialog whose page closed
+                # first, so a page closing as this is sent still reads as dismissed.
                 await dialog.dismiss()
         except PlaywrightError as exc:
             raise BridgeCodedError(
@@ -182,6 +187,12 @@ class PageEvents:
         for watching, watcher in self._question_watchers.items():
             if self._root_of(watching) == root and not watcher.done():
                 watcher.set_result(None)
+
+    def _how_to_answer(self, thread: str, asking: str) -> str:
+        dialog = self._questions[asking]
+        handle = "" if asking == thread else f'Thread("{asking}").'
+        accepting = "accept=True, prompt_text=..." if dialog.type == "prompt" else "accept=True"
+        return f"answer it with {handle}answer_dialog({accepting}) or {handle}answer_dialog(accept=False)"
 
     def _asking_thread(self, thread: str) -> str | None:
         """The thread whose question blocks thread: its own first, else one of its family's."""

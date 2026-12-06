@@ -750,3 +750,30 @@ def test_failed_action_prints_its_page_events_and_reraises_the_same_error(
 
     assert raised.value is error
     assert capsys.readouterr().err == 'Thread("research"): dialog alert "x": dismissed\n'
+
+
+def test_answer_dialog_sends_the_answer_for_its_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = stub_local_backend(monkeypatch, 'answered prompt "Name?": accepted with "Grace"\n')
+
+    output = Thread("research").answer_dialog(True, prompt_text="Grace")
+    Thread("research").answer_dialog(False)
+
+    assert output == 'answered prompt "Name?": accepted with "Grace"\n'
+    assert client.calls == [
+        ("answer-dialog", {"thread": "research", "accept": True, "prompt_text": "Grace"}),
+        ("answer-dialog", {"thread": "research", "accept": False, "prompt_text": None}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("accept", "prompt_text"),
+    [(1, None), ("yes", None), (None, None), (True, 5), (False, b"text")],
+    ids=["int-accept", "str-accept", "none-accept", "int-text", "bytes-text"],
+)
+def test_answer_dialog_rejects_bad_arguments_before_sending(monkeypatch: pytest.MonkeyPatch, accept: object, prompt_text: object) -> None:
+    client = stub_local_backend(monkeypatch)
+
+    with pytest.raises(TypeError):
+        Thread("research").answer_dialog(accept, prompt_text=prompt_text)  # type: ignore[arg-type]
+
+    assert client.calls == []

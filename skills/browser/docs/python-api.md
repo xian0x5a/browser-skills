@@ -76,7 +76,7 @@ Navigation output; resets the emission baseline.
 
 ### `thread.accept_dialogs(prompt_text=None) -> ContextManager[None]`
 
-Surf dismisses every dialog a page opens, so a `confirm()` before a delete or a send cancels it, except `beforeunload`, which it accepts so the page can be left. Inside `with thread.accept_dialogs():`, Surf accepts the dialogs this thread's page opens during the calls this handle makes in the block, `wait()` and `sleep()` included; a prompt gets `prompt_text`, or its own default value when `None`. A dialog that opens between calls, or on another thread's page, is still dismissed. Nothing outlives the calls made in the block, even when the script dies inside it, and the block covers only the Python thread that entered it.
+Surf dismisses every dialog a page opens, so a `confirm()` before a delete or a send cancels it, except `beforeunload`, which it accepts so the page can be left. Inside `with thread.accept_dialogs():`, Surf accepts the dialogs this thread's page opens while one of this handle's page calls runs: actions, `wait()`, `sleep()`, and reads such as `text()` and `evaluate()`. A prompt gets `prompt_text`, or its own default value when `None`. A dialog that opens between those calls, during `popups()` or `is_open()`, or on another thread's page, is still dismissed. Nothing outlives the calls made in the block, even when the script dies inside it, and the block covers only the Python thread that entered it.
 
 ```python
 thread.click("@e7")  # prints: Thread("shop"): dialog confirm "Delete this order?": dismissed; ...

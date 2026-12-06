@@ -11,10 +11,10 @@ import shutil
 import sys
 
 USAGE = (
-    "Usage: python3 run.py [--with PACKAGES]... FILE|- [script arguments...]\n"
+    "Usage: python3 run.py [--with PACKAGES]... [--] FILE|- [script arguments...]\n"
     "       python3 run.py --new-session [--with PACKAGES]... [--name SLUG] [--ttl SECONDS]"
-    " [--timeout SECONDS] - [arguments...]\n"
-    "       python3 run.py --session ID [--timeout SECONDS] - [arguments...]\n"
+    " [--timeout SECONDS] [--] - [arguments...]\n"
+    "       python3 run.py --session ID [--timeout SECONDS] [--] - [arguments...]\n"
     "       python3 run.py --session ID --reset\n"
     "       python3 run.py --kill-session ID\n"
     "       python3 run.py --list-sessions\n"
@@ -150,6 +150,10 @@ def parse_arguments(arguments: list[str]) -> Invocation | None:
             return None
         values.setdefault(option, []).append(arguments[index + 1])
         index += 2
+    # One `--` ends the launcher's options, as it ends Python's and uv's; any later
+    # `--` is the script's own argument.
+    if arguments[index:index + 1] == ["--"]:
+        index += 1
     rest = arguments[index:]
 
     repeated = [option for option, seen in values.items() if len(seen) > 1]
@@ -190,7 +194,7 @@ def parse_arguments(arguments: list[str]) -> Invocation | None:
         if not rest:
             print(USAGE, file=sys.stderr, end="")
             return None
-        # A leading double dash stops option parsing, so the script keeps its own
+        # Python's own `--` stops its option parsing, so the script keeps its own
         # arguments exactly as an ordinary Python run would receive them.
         return Invocation(False, ["--", *rest], tuple(with_packages))
     if with_packages and mode != "--new-session":

@@ -1,0 +1,24 @@
+---
+status: accepted
+---
+
+# Hold questions for the agent to answer
+
+A `confirm()` or `prompt()` on a thread's page stays open until the agent answers it: the call that met it raises `dialog_open` at once with the question, and `thread.answer_dialog(accept=...)` answers it, after which the page continues from the question. Surf still answers `alert` (dismiss) and `beforeunload` (accept) itself and reports them, like error pages, as page event lines. Only an answer given after reading the question can be right both ways: Cancel is the destructive answer for `if (confirm("Save before closing?")) save(); closeEditor();`, OK for a delete. The deciding reason, as in ADR 0012, is how agents run Surf: several actions per cell, the output read only once the cell ends, so a stopped cell is the one signal sure to reach the agent before it acts on a wrong belief (issue #97).
+
+## Considered options
+
+- **Hold the question, the agent answers it.** Chosen. The action runs once, and the answer is the one the agent chose for the question the page actually asked.
+- **Dismiss at once, raise `dialog_dismissed`, and redo the action inside `with thread.accept_dialogs():`.** Rejected: dismissing is itself destructive when Cancel discards, redoing repeats whatever the handler did before `confirm()`, and blanket acceptance also answers chained questions nobody read. It scored higher on simplicity and on never leaving a page frozen; holding answers those by failing fast (below).
+- **Dismiss, report the answer as a page event line, accept inside `with thread.accept_dialogs():`** (ADR 0013, PR #96). We shipped this and dropped it: the cell kept running on the belief that the action happened, and the agent learned of the cancelled delete only after acting on it.
+- **Keep `accept_dialogs()` beside `answer_dialog()` for scripts that expect a confirm.** Rejected: a script catches `dialog_open` and answers in the same cell.
+
+## Consequences
+
+- A held question freezes its page: reads such as `evaluate`, screenshots and snapshots hang, so every other call fails fast with `dialog_open` before touching the page; only `answer_dialog`, `close` and `focus` (so a person can see the question) run. `list` and `state` keep working.
+- A popup shares its same-site opener's event loop, so a question in either freezes both. A question therefore blocks the thread and all its popup threads, and `answer_dialog` on any of them answers it.
+- The call that met the question returns before its own Patchright work does. That work keeps running and its outcome is dropped; the message tells the agent whether the call reached the question (an action: do not repeat it) or stopped short (a read or wait: repeat it).
+- A question answered outside Surf, by a person in the window, is released and reported as `answered in the window, or its page closed`: Patchright's `dialogclosed` does not say which.
+- Once a dialog listener is registered, Patchright stops answering dialogs itself, so the bridge answers every dialog it does not hold, on pages no thread holds too, recording the line before answering, since answering is what lets the action return.
+- Page event lines go to stderr, not stdout, which can carry the script's data; the cost is order, as the session prints a cell's stdout first. A failed action carries its lines beside the error, never in its message, which clients compare exactly.
+- Lines are kept per thread, not per page, so they survive a page that closed or was replaced before the thread's next action. Lines of a popup not yet adopted wait on its page and pass to its thread on adoption; what happens before a popup's first navigation commits goes unreported (issue #95), and a question there is dismissed, not held.

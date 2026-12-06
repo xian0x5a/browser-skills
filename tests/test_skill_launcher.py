@@ -371,8 +371,37 @@ def test_launcher_option_scoping():
     ordinary = launcher.parse_arguments(["script.py", "--session", "x"])
     assert ordinary.session_mode is False
     assert ordinary.python_arguments == ["--", "script.py", "--session", "x"]
-    assert launcher.parse_arguments(["--", "script.py"]).python_arguments == ["--", "--", "script.py"]
     assert launcher.parse_arguments(["-"]).session_mode is False
+
+
+@pytest.mark.parametrize(
+    ("arguments", "python_arguments", "with_packages"),
+    [
+        (["--", "script.py"], ["--", "script.py"], ()),
+        (["--with", "rich", "--", "script.py"], ["--", "script.py"], ("rich",)),
+        # Only the first `--` ends launcher options; the rest belongs to Python, as in `python3 --`.
+        (["--", "x.py", "--", "a"], ["--", "x.py", "--", "a"], ()),
+        (["--", "--", "x.py"], ["--", "--", "x.py"], ()),
+        # Tokens after `--` are never launcher options.
+        (["--", "--session", "x"], ["--", "--session", "x"], ()),
+    ],
+)
+def test_launcher_double_dash_ends_launcher_options(arguments, python_arguments, with_packages):
+    invocation = load_launcher().parse_arguments(arguments)
+    assert invocation.session_mode is False
+    assert invocation.python_arguments == python_arguments
+    assert invocation.with_packages == with_packages
+
+
+@pytest.mark.parametrize(
+    "session_options",
+    [["--session", "abc12345"], ["--new-session", "--with", "rich"]],
+)
+def test_launcher_double_dash_in_session_forms(session_options):
+    launcher = load_launcher()
+    assert runtime_request(launcher, [*session_options, "--", "-"]) == runtime_request(
+        launcher, [*session_options, "-"]
+    )
 
 
 def runtime_request(launcher, arguments: list[str]) -> dict:

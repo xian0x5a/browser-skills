@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Close the answer_dialog gaps: a form the answer submits (#98), a cached page it returns to, and a popup opened before the question (#99)
@@ -73,6 +73,12 @@ After `answer_dialog(accept=True)` on a confirm-guarded delete form, the agent's
   - R1: `back()`'s 30 s load wait outlasts the client's 15 s transport timeout. This was there before, and `open()` has it too, so it is filed as #103 and the bound stays as it was.
   - R2: a page that stops `DOMContentLoaded` on `document` hid it from the readiness check. Fixed by listening on `window` in the capture phase, with `load` as a fallback.
   Two more regression tests (an on-load question, and `back` to a still-loading page whose CSP forbids eval) fail on HEAD and pass. Live: 55 passed; non-live: 329 passed; root: 46 passed. G1 done. Reviews after this go to Neon or Opus, not Carbon (user's request).
+- 2026-12-06: G2 implemented on `feat/announce-popups-after-answer`. The regression test (a popup opened just before the question, alone or before a chained second question) failed on G1 and passes; it needs a popup slower than the answer's settle (0.5 s), because with G1 a fast popup was already announced. The guard (a 204 popup costs only the action that opened it) passes. Full live suite: 462 passed.
+- 2026-12-06: Review (Neon) found two regressions in that draft, both reproduced by new tests:
+  - The set of popups to wait for was computed once, so a popup opened during the wait was missed.
+  - An action on a sibling thread waited for a popup another call was already waiting for.
+  Fixed: the set is recomputed each round, and the popups an action is waiting for are published in `_awaited_popups` while it waits.
+- 2026-12-06: Second review (Neon) found no important issues. Nit fixed: the unsettled set is read again after each Chrome list, so a popup opened during the round trip is waited for too. Full live suite: 464 passed; root: 46 passed. G2 done.
 
 ## Surprises & Discoveries
 - Patchright's `wait_for_function` runs in the page's main world through `eval`, unlike `evaluate`, which uses an isolated world.
@@ -92,4 +98,14 @@ After `answer_dialog(accept=True)` on a confirm-guarded delete form, the agent's
 
 ## Outcomes & Retrospective
 
-(filled when the work lands)
+Shipped:
+- **G1 (PR #101, closes #98).** `answer_dialog` lets the page run one more task, then waits until the document is ready, in the isolated world. That covers a form the answer submitted, a 204 or a download, a page restored from the back/forward cache, and the rest of a page that asked while loading. `back()` shares the readiness check, so it no longer breaks on pages whose CSP forbids eval.
+- **G2 (follow-up PR, closes #99).** Every action waits for the family's unsettled popups: popups not yet held by a thread, closed, or waited out once. So the answer announces a popup the question froze before it loaded.
+
+Closed or filed:
+- #100: closed as not planned.
+- #102: a `javascript:` URL that returns a string breaks the thread's reads.
+- #103: `open()` and `back()` can wait past the client's 15 s transport timeout.
+
+Lessons:
+- Each fix that waits on the browser had a failure case that only a reviewer's live probes found: main-world eval, an event the page stops, a retry loop that spins, a popup list computed once. Asking reviewers to reproduce every finding kept the rounds short.

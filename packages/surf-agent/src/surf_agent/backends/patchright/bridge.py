@@ -178,6 +178,13 @@ class PatchrightRuntime:
         # can't reach a newer popup, and the popup threads no action output announced yet.
         self._popup_numbers: dict[str, int] = {}
         self._unannounced_popups: dict[str, list[str]] = {}
+        # Popups Surf has accounted for, by target id: held by a popup thread, closed, or
+        # waited for once in vain. Kept across calls, so a popup a question kept an action
+        # from waiting for is waited for by the next one, the answer included (issue #99).
+        self._settled_popups: set[str] = set()
+        # Popups an action is waiting for right now: an action of another thread of the
+        # family, running at the same time, leaves them to it.
+        self._awaited_popups: set[str] = set()
         # One new page at a time, in the order Patchright reports them, so popup thread
         # numbers follow the order the popups opened.
         self._adopting = asyncio.Lock()
@@ -246,12 +253,10 @@ class PatchrightRuntime:
 
     async def _act_and_announce(self, name: str, args: dict[str, Any], thread: str) -> str:
         root = self._root_of(thread)
-        root_target_id = self._target_id_of(root)
-        recorded = self._popups.recorded_popups_of(root_target_id) if root_target_id else set()
 
         async def act() -> str:
             output = await self._call_async(name, args)
-            await self._wait_for_popups_adopted_since(root, recorded)
+            await self._wait_for_unsettled_popups(root)
             return output
 
         try:
@@ -341,22 +346,45 @@ class PatchrightRuntime:
     def _thread_holding(self, page: Any) -> str | None:
         return next((name for name, slot in self.pages.items() if slot.page is page), None)
 
-    async def _wait_for_popups_adopted_since(self, root: str, recorded: set[str]) -> None:
+    async def _wait_for_unsettled_popups(self, root: str) -> None:
         # Patchright's click does not always wait for the popup it opened, and reports a
-        # popup only once its first navigation commits. Wait for every popup Chrome
-        # opened during the action, so the action's output names it and popups() lists it.
+        # popup only once its first navigation commits. Wait for every popup of the family
+        # not settled yet, so the action's output names it and popups() lists it: the ones
+        # this action opened, and ones an earlier call stopped waiting for at a question,
+        # but not ones another action is waiting for right now.
         root_target_id = self._target_id_of(root)
-        # Chrome creates a popup, and announces it, before it acknowledges the input that
-        # opened it, so an action that opened none needs no round trip to Chrome.
-        if root_target_id is None or not self._popups.recorded_popups_of(root_target_id) - recorded:
+        if root_target_id is None:
             return
-        deadline = time.monotonic() + POPUP_REPORT_TIMEOUT_S
-        while time.monotonic() < deadline:
-            opened = await self._popups.open_popups_of(root_target_id) - recorded
-            if opened <= {slot.target_id for slot in self.pages.values()}:
+        awaited: set[str] = set()
+
+        def await_unsettled() -> set[str]:
+            """The family's popups neither settled nor awaited by another action, now awaited by this one."""
+            unsettled = self._popups.recorded_popups_of(root_target_id) - self._settled_popups - (self._awaited_popups - awaited)
+            awaited.update(unsettled)
+            self._awaited_popups.update(unsettled)
+            return unsettled
+
+        try:
+            deadline = time.monotonic() + POPUP_REPORT_TIMEOUT_S
+            # Chrome creates a popup, and announces it, before it acknowledges the input that
+            # opened it, so an action that opened none needs no round trip to Chrome.
+            if not await_unsettled():
                 return
-            await asyncio.sleep(POPUP_REPORT_POLL_INTERVAL_S)
-        # Past this, a later action's output announces it.
+            while time.monotonic() < deadline:
+                open_popups = await self._popups.open_popups_of(root_target_id)
+                # Read again after the list, since the family can open more popups meanwhile;
+                # Chrome announces a popup before it answers a later list, so this has them all.
+                unsettled = await_unsettled()
+                held = {slot.target_id for slot in self.pages.values()}
+                if not open_popups & (unsettled - held):
+                    break
+                await asyncio.sleep(POPUP_REPORT_POLL_INTERVAL_S)
+            # Past the deadline too, so a popup that never loads a page costs one wait, not one
+            # per action; if it loads later, its adoption queues it for a later action's output.
+            self._settled_popups |= awaited
+        finally:
+            # Still unsettled when a question stopped this wait: the next action waits for them.
+            self._awaited_popups -= awaited
 
     def _announce_popups(self, root: str) -> str:
         # Only the ones still open, with the URL they have now: a popup can close, or its
@@ -811,6 +839,7 @@ class PatchrightRuntime:
             self._next_page_id += 1
             self.page_events.adopt(page, name)
             self._unannounced_popups.setdefault(root, []).append(name)
+            self._settled_popups.add(target_id)
             page.on("close", lambda _page: self._forget_popup_thread(name, page))
 
     def _forget_popup_thread(self, name: str, page: Any) -> None:

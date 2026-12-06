@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import fnmatch
 import inspect
+import itertools
 import json
 import math
 import os
@@ -117,6 +118,32 @@ ACTION_COMMANDS = frozenset(
 CALLS_UNSTOPPED_BY_QUESTIONS = frozenset({"close", "focus"})
 # Patchright's evaluate error when the page navigated away while it ran.
 NAVIGATED_AWAY_MESSAGE = "Execution context was destroyed"
+# Resolves one task later in the page, after the tasks already queued, such as the one that
+# submits a form a confirm let through. A message queues that task at once; setTimeout's
+# delay can be clamped.
+NEXT_TASK_SCRIPT = (
+    "() => new Promise(resolve => { const channel = new MessageChannel(); "
+    "channel.port1.onmessage = () => resolve(0); channel.port2.postMessage(0) })"
+)
+# Resolves once the document is past DOMContentLoaded. It asks the document before
+# listening for the event, because a page Chrome restores from its back/forward cache
+# does not fire that event again. Run by evaluate, in Patchright's isolated world, so the
+# page's own globals and a CSP that forbids eval cannot break it. It listens on window in
+# the capture phase, ahead of the page's own listeners on document, which can stop the
+# event; load is the fallback.
+DOCUMENT_READY_SCRIPT = (
+    "() => new Promise(resolve => { const state = document.readyState; "
+    "const loaded = (performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd ?? 0) > 0; "
+    "if (state === 'complete' || (state === 'interactive' && loaded)) return resolve(0); "
+    "for (const event of ['DOMContentLoaded', 'load']) "
+    "addEventListener(event, () => resolve(0), { once: true, capture: true }) })"
+)
+# Between readiness checks that keep failing at once (see _wait_for_document_ready).
+DOCUMENT_READY_RETRY_INTERVAL_S = 0.1
+# Playwright's default timeout, which bounded back()'s wait for its page to load while
+# Playwright ran that wait. Longer than the client's 15 s transport timeout, as open()'s
+# navigation is too (issue #103).
+PAGE_LOAD_TIMEOUT_MS = 30_000
 # Chrome's Page.resetNavigationHistory error while a back/forward navigation is pending.
 HISTORY_NAVIGATION_PENDING_MESSAGE = "History cannot be pruned"
 # The windowless launch relies on Patchright skipping its first-page wait; if a
@@ -273,13 +300,17 @@ class PatchrightRuntime:
         try:
             async with asyncio.timeout(ACTION_TIMEOUT_MS / 1000):
                 try:
-                    # Evaluation waits for the page's main thread, which runs the resumed handler first.
-                    await self._maybe_await(page.evaluate("0"))
+                    # Runs after the resumed handler and the tasks it queued, so a navigation
+                    # the answer set off has started, such as submitting the form it let through.
+                    await self._maybe_await(page.evaluate(NEXT_TASK_SCRIPT))
                 except PlaywrightError as exc:
                     if NAVIGATED_AWAY_MESSAGE not in str(exc):
                         raise
-                    # The new page's own events and questions belong to this answer too.
-                    await self._maybe_await(page.wait_for_load_state("domcontentloaded"))
+                # Chrome holds an evaluation while a navigation is in flight, so this waits for
+                # the page the answer led to, or for a navigation that loads none, such as a 204
+                # or a download, to end. Also for the rest of a page that asked while loading.
+                # That page's own events and questions belong to this answer too.
+                await self._wait_for_document_ready(page)
         except TimeoutError:
             raise BridgeCodedError(
                 ErrorCode.ACTION_TIMEOUT,
@@ -289,6 +320,23 @@ class PatchrightRuntime:
             # Settled too: the answer let the page close itself, as a sign-in popup does.
             if not self._is_closed_target_error(exc):
                 raise
+
+    async def _wait_for_document_ready(self, page: Any) -> None:
+        """Return once the page's document is past DOMContentLoaded, following the navigations it makes meanwhile."""
+        for attempt in itertools.count():
+            if attempt > 1:
+                # The first failure is the navigation itself. Later ones are more navigations, as
+                # on a redirecting page, or a document Patchright lost track of, as when a
+                # javascript: URL replaced it, which fails every evaluation at once: spaced out,
+                # that case waits for its timeout instead of spinning.
+                await asyncio.sleep(DOCUMENT_READY_RETRY_INTERVAL_S)
+            try:
+                await self._maybe_await(page.evaluate(DOCUMENT_READY_SCRIPT))
+                return
+            except PlaywrightError as exc:
+                # A navigation replaced the document: wait for the new one.
+                if NAVIGATED_AWAY_MESSAGE not in str(exc):
+                    raise
 
     def _thread_holding(self, page: Any) -> str | None:
         return next((name for name, slot in self.pages.items() if slot.page is page), None)
@@ -523,14 +571,14 @@ class PatchrightRuntime:
                 return self._format_opened(slot.page)
         slot = await self._page(thread)
         if name == "back":
-            # BFCache restores do not emit DOMContentLoaded again. Wait for the
-            # history commit, then inspect document readiness rather than waiting
-            # for a lifecycle event that may already belong to the cached page.
             await self._maybe_await(slot.page.go_back(wait_until="commit"))
-            await self._maybe_await(slot.page.wait_for_function(
-                "document.readyState === 'complete' || "
-                "(performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd ?? 0) > 0"
-            ))
+            try:
+                async with asyncio.timeout(PAGE_LOAD_TIMEOUT_MS / 1000):
+                    await self._wait_for_document_ready(slot.page)
+            except TimeoutError:
+                raise BridgeCodedError(
+                    ErrorCode.ACTION_TIMEOUT, f"went back, but the page has not loaded in {PAGE_LOAD_TIMEOUT_MS}ms"
+                ) from None
             return self._format_opened(slot.page)
         if name == "text":
             target = args.get("target")

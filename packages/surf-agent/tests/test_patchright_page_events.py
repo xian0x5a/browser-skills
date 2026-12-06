@@ -68,6 +68,19 @@ PAGES = {
     "/finishing.html": """<title>Finishing</title>
 <button id="finish" onclick="if (confirm('Finish?')) { alert('Token expired!'); window.close() }">finish</button>""",
     "/plain.html": "<title>Plain</title>plain",
+    "/loading.html": "<title>Loading</title><script>confirm('Continue load?')</script><script src=\"/slow-app.js\"></script>",
+    "/form.html": """<title>Form</title>
+<form action="/arrive" onsubmit="return confirm('Send?')"><button id="send">send</button></form>""",
+    # Records every pageshow so a test can tell a BFCache restore (persisted) from a fresh load.
+    "/from.html": """<title>From</title><a id="next" href="/back.html">next</a>
+<script>
+addEventListener('pageshow', e => {
+  const shows = JSON.parse(document.body.dataset.shows || '[]'); shows.push(e.persisted)
+  document.body.dataset.shows = JSON.stringify(shows)
+})
+</script>""",
+    "/back.html": """<title>Back</title>
+<button id="back" onclick="if (confirm('Back?')) history.back()">back</button>""",
 }
 
 # What the pages told the server, in order: proof of how far a page got.
@@ -82,7 +95,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if self.path == "/slow":
-            self.send_slow_page()
+            self.send_slow_page(b"<title>Slow</title><script>alert('Alert!'); confirm('Step 2?')</script>")
+            return
+        if self.path == "/slow-app.js":
+            time.sleep(SLOW_BODY_DELAY_S)
+            self.send_bytes(b"alert('App initialized')", "text/javascript")
+            return
+        if self.path == "/csp.html":
+            self.send_csp_page()
+            return
+        if self.path.startswith("/arrive"):
+            self.send_slow_page(b"<title>Arrived</title><script>alert('Arrived')</script>")
             return
         template = PAGES.get(self.path.split("?")[0])
         if template is None:
@@ -95,7 +118,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_slow_page(self):
+    def send_bytes(self, body: bytes, content_type: str):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_csp_page(self):
+        # Chrome never caches a non-200 page in the back/forward cache (no-store alone no longer
+        # keeps it out), so `back` reloads it; two chunks keep it loading when it commits.
+        self.send_response(203)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'nonce-ok'")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b"<title>Csp</title>first")
+        self.wfile.flush()
+        time.sleep(SLOW_BODY_DELAY_S)
+        self.wfile.write(b" second")
+        self.close_connection = True
+
+    def send_slow_page(self, body: bytes):
         # Headers first, the body later: the answer must wait for domcontentloaded, not for the response head.
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -103,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.flush()
         time.sleep(SLOW_BODY_DELAY_S)
-        self.wfile.write(b"<title>Slow</title><script>alert('Alert!'); confirm('Step 2?')</script>")
+        self.wfile.write(body)
         self.close_connection = True
 
     def log_message(self, *_args):
@@ -354,6 +399,49 @@ def test_a_navigation_after_the_answer_is_reported_in_its_output(launch, site): 
         ask_confirm(runtime, "#leave")
         output = answer(runtime, True)
         assert f"navigated to {site}/missing.html: HTTP 404" in output
+
+
+def test_an_answer_that_submits_a_form_waits_for_the_destination_page(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then form submit"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/form.html"})
+        ask_confirm(runtime, "#send")
+        output = answer(runtime, True)
+        assert 'dialog alert "Arrived": dismissed' in output
+        assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/arrive?"
+
+
+def test_an_answer_to_a_question_asked_while_loading_waits_for_the_page_to_finish_loading(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer mid-load"):
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("open", {"thread": "app", "url": f"{site}/loading.html"})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        assert 'dialog alert "App initialized": dismissed' in answer(runtime, True)
+
+
+def test_back_to_a_still_loading_page_that_forbids_eval_returns_without_error(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "back to csp page"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/csp.html"})
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        runtime.call("back", {"thread": "app"})
+        assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/csp.html"
+
+
+def test_an_answer_that_goes_back_to_a_page_restored_from_the_back_forward_cache_returns_promptly(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then bfcache restore"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/from.html"})
+        click(runtime, "#next")
+        ask_confirm(runtime, "#back")
+        started = time.monotonic()
+        answer(runtime, True)
+        assert time.monotonic() - started < PROMPTLY_S
+        assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/from.html"
+        shows = json.loads(runtime.call("eval", {"thread": "app", "code": "() => document.body.dataset.shows"}))
+        # [false, true]: the first load, then a restore from the cache; a fresh reload would end in false.
+        assert json.loads(shows)[-1] is True
 
 
 @pytest.mark.parametrize(

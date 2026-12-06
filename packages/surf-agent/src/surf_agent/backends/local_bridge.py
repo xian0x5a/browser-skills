@@ -4,11 +4,12 @@ import contextlib
 import json
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Sequence
+from typing import Any, Callable, ContextManager, Iterator, Sequence
 
 from ..constants import CHROME_NEW_WINDOW_TIMEOUT_S, DEFAULT_WAIT_TIMEOUT_MS
 from ..errors import BridgeToolError, BridgeUnavailable, ErrorCode, SurfAgentError
@@ -102,6 +103,7 @@ class LocalBridgeClient:
     def _tool_error(self, name: str, exc: urllib.error.HTTPError) -> BridgeToolError:
         detail = exc.read().decode(errors="replace") or str(exc)
         code = None
+        page_events = ""
         try:
             parsed = json.loads(detail)
         except json.JSONDecodeError:
@@ -109,7 +111,10 @@ class LocalBridgeClient:
         else:
             detail = parsed.get("error") or detail
             code = ErrorCode(parsed["code"]) if parsed.get("code") else None
-        return BridgeToolError(backend_label=self.backend_label, tool_name=name, detail=str(detail), code=code)
+            page_events = parsed.get("page_events") or ""
+        return BridgeToolError(
+            backend_label=self.backend_label, tool_name=name, detail=str(detail), code=code, page_events=page_events
+        )
 
     def _tool_timeout(self, name: str, timeout_s: float) -> BridgeUnavailable:
         # The request reached a healthy bridge, so the browser may still apply it.
@@ -227,6 +232,10 @@ class LocalBridgeBackend:
         self.agent = agent
         self._client = client
         self.welcome_url = welcome_url
+        # Sent with every call while an accepting_dialogs() block runs. Per call, so no
+        # bridge-held state outlives a script that dies inside the block; per Python
+        # thread, so two threads sharing a handle cannot end or leak each other's block.
+        self._dialog_args = _PerThreadArgs()
 
     @property
     def client(self) -> LocalBridgeClient:
@@ -377,8 +386,22 @@ class LocalBridgeBackend:
     def _call(self, name: str, payload: dict[str, Any] | None = None) -> str:
         return self.client.call_tool(name, self._thread_args(payload))
 
+    @contextlib.contextmanager
+    def accepting_dialogs(self, prompt_text: str | None) -> Iterator[None]:
+        previous = self._dialog_args.args
+        self._dialog_args.args = {"accept_dialogs": True, "prompt_text": prompt_text}
+        try:
+            yield
+        finally:
+            self._dialog_args.args = previous
+
     def _thread_args(self, payload: dict[str, Any] | None) -> dict[str, Any]:
-        return {"thread": self.agent.thread, **(payload or {})}
+        return {"thread": self.agent.thread, **self._dialog_args.args, **(payload or {})}
+
+
+class _PerThreadArgs(threading.local):
+    def __init__(self) -> None:
+        self.args: dict[str, Any] = {}
 
 
 

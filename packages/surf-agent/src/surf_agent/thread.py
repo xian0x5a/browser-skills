@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
 from typing import Any, TextIO
@@ -14,7 +15,7 @@ from .backends.base import ScreenshotOptions, WaitConditions
 from .runtime import SurfAgent, safe_thread_name
 from .snapshots import SnapshotCapture, choose_snapshot_diff
 from .constants import DEFAULT_THREAD, POPUP_THREAD_SEPARATOR
-from .errors import SurfAgentError
+from .errors import BridgeToolError, SurfAgentError
 
 
 Snapshot = SnapshotCapture
@@ -45,7 +46,7 @@ class Thread:
     def open(self, url: str) -> str:
         """Navigate this thread's page to *url* and return backend output."""
         _baselines.pop(self.name, None)
-        return self._agent.browser_backend.open(url)
+        return self._reported(lambda: self._agent.browser_backend.open(url))
 
     def is_open(self) -> bool:
         """Return managed-open state without starting a backend.
@@ -56,7 +57,7 @@ class Thread:
         return self._agent.browser_backend.is_open()
 
     def click(self, target: str) -> str:
-        return self._agent.browser_backend.click(target)
+        return self._reported(lambda: self._agent.browser_backend.click(target))
 
     def click_at(self, x: float, y: float) -> str:
         """Click viewport point (x, y) in CSS pixels, the coordinates ``screenshot()`` images use.
@@ -68,10 +69,10 @@ class Thread:
                 raise TypeError(f"click_at {label} must be a number")
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"click_at {label} must be a finite, nonnegative number")
-        return self._agent.browser_backend.click_at(x, y)
+        return self._reported(lambda: self._agent.browser_backend.click_at(x, y))
 
     def fill(self, target: str, text: str) -> str:
-        return self._agent.browser_backend.fill(target, text)
+        return self._reported(lambda: self._agent.browser_backend.fill(target, text))
 
     def upload(self, target: str, paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> str:
         """Set the files of an ``<input type=file>``; an empty sequence clears it."""
@@ -80,16 +81,16 @@ class Thread:
         # The bridge runs in another process with its own working directory,
         # so resolve against the caller's and fail here on a missing file.
         resolved = [Path(path).resolve(strict=True) for path in paths]
-        return self._agent.browser_backend.upload(target, [str(path) for path in resolved])
+        return self._reported(lambda: self._agent.browser_backend.upload(target, [str(path) for path in resolved]))
 
     def type_text(self, text: str) -> str:
-        return self._agent.browser_backend.type_text(text)
+        return self._reported(lambda: self._agent.browser_backend.type_text(text))
 
     def press(self, key: str) -> str:
-        return self._agent.browser_backend.press(key)
+        return self._reported(lambda: self._agent.browser_backend.press(key))
 
     def scroll(self, direction: str) -> str:
-        return self._agent.browser_backend.scroll(direction)
+        return self._reported(lambda: self._agent.browser_backend.scroll(direction))
 
     def sleep(self, milliseconds: int) -> str:
         """Pause for a fixed time; prefer ``wait()`` on a page condition."""
@@ -97,7 +98,7 @@ class Thread:
             raise TypeError("sleep milliseconds must be an int")
         if milliseconds < 0:
             raise ValueError("sleep milliseconds must not be negative")
-        return self._agent.browser_backend.sleep_ms(milliseconds)
+        return self._reported(lambda: self._agent.browser_backend.sleep_ms(milliseconds))
 
     def wait(
         self,
@@ -126,13 +127,47 @@ class Thread:
                 raise TypeError("wait timeout_ms must be an int")
             if timeout_ms <= 0:
                 raise ValueError("wait timeout_ms must be positive")
-        return self._agent.browser_backend.wait_for(
-            WaitConditions(text=text, gone=gone, url=url, timeout_ms=timeout_ms)
+        return self._reported(
+            lambda: self._agent.browser_backend.wait_for(WaitConditions(text=text, gone=gone, url=url, timeout_ms=timeout_ms))
         )
 
     def back(self) -> str:
         _baselines.pop(self.name, None)
-        return self._agent.browser_backend.back()
+        return self._reported(lambda: self._agent.browser_backend.back())
+
+    @contextmanager
+    def accept_dialogs(self, prompt_text: str | None = None) -> Iterator[None]:
+        """Accept, instead of dismiss, the dialogs this thread's page opens during calls made inside the block.
+
+        A ``prompt()`` gets ``prompt_text``, or its own default value when None. A dialog
+        that opens while no call of this handle runs is still dismissed.
+        """
+        if prompt_text is not None and not isinstance(prompt_text, str):
+            raise TypeError("accept_dialogs prompt_text must be a string")
+        with self._agent.browser_backend.accepting_dialogs(prompt_text):
+            yield
+
+    def _reported(self, action: Callable[[], str]) -> str:
+        """Run an action, print what its page did, and return the action's output.
+
+        Action output is one status line, then a line for each thing the page did that the
+        agent would otherwise not see: a popup it opened, a dialog Surf answered, an error
+        page it loaded. A failed action carries those lines beside its error. Printed, not
+        only returned, because scripts rarely print action output, and a dismissed confirm
+        means the action did not do what it was for.
+        """
+        try:
+            output = action()
+        except BridgeToolError as error:
+            self._print_page_events(error.page_events)
+            raise
+        self._print_page_events(output.partition("\n")[2])
+        return output
+
+    def _print_page_events(self, page_events: str) -> None:
+        # Only \n ends a line: a dialog message can hold U+2028, which splitlines() splits on.
+        for line in page_events.rstrip("\n").split("\n") if page_events else []:
+            print(f'Thread("{self.name}"): {line}', file=sys.stderr)
 
     def text(self, target: str | None = None) -> str:
         """Visible text of the page, or of one region chosen by snapshot ref or CSS selector."""

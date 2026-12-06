@@ -24,6 +24,20 @@ class BridgeCodedError(RuntimeError):
         self.code = code
 
 
+# A failed action's page event lines travel beside its error, never inside its message:
+# clients compare some messages exactly (CONTEXT_RESTART_REQUIRED).
+_PAGE_EVENTS_ATTRIBUTE = "surf_page_events"
+
+
+def attach_page_events(error: BaseException, page_events: str) -> None:
+    if page_events:
+        setattr(error, _PAGE_EVENTS_ATTRIBUTE, page_events)
+
+
+def page_events_of(error: BaseException) -> str:
+    return getattr(error, _PAGE_EVENTS_ATTRIBUTE, "")
+
+
 @dataclass
 class PageSlot:
     page: Any

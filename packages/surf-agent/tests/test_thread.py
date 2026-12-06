@@ -12,7 +12,7 @@ import pytest
 
 from surf_agent.backends.local_bridge import LocalBridgeBackend
 from surf_agent.snapshots import SnapshotCapture
-from surf_agent.errors import SurfAgentError
+from surf_agent.errors import BridgeToolError, SurfAgentError
 from surf_agent.thread import Thread
 
 
@@ -532,6 +532,8 @@ def test_lifecycle_actions_clear_snapshot_and_observation_identity(monkeypatch, 
 
     agent = Mock()
     agent.browser_backend.close.return_value = 0
+    agent.browser_backend.open.return_value = "opened https://example.test/\n"
+    agent.browser_backend.back.return_value = "opened https://example.test/\n"
     monkeypatch.setattr("surf_agent.thread._create_agent", lambda name: agent)
     thread = Thread("research")
     before = capture("".join(f"stable line {index}\n" for index in range(220)))
@@ -673,3 +675,151 @@ def test_click_at_rejects_negative_or_non_numeric_point_before_the_browser(
         Thread("research").click_at(x, y)  # type: ignore[arg-type]
 
     assert backend.points == []
+
+
+def stub_local_backend(monkeypatch: pytest.MonkeyPatch, action_output: str = "click ok\n"):
+    class StubClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        def call_tool(self, name: str, args: dict[str, object], **_transport: object) -> str:
+            self.calls.append((name, args))
+            return action_output
+
+    class Agent:
+        thread = "research"
+
+    client = StubClient()
+    agent = Agent()
+    agent.stub_client = client
+    backend = LocalBridgeBackend(agent, client=client, welcome_url=lambda: "about:blank")
+    backend.client_attr = "stub_client"
+    backend.display_name = "Stub"
+    agent.browser_backend = backend
+    monkeypatch.setattr("surf_agent.thread._create_agent", lambda _name: agent)
+    return client
+
+
+def test_action_prints_each_line_after_the_first_to_stderr_and_returns_everything(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = 'click ok\ndialog confirm "Sure?": dismissed\nnavigated to http://x/y: HTTP 404\n'
+    stub_local_backend(monkeypatch, output)
+
+    assert Thread("research").click("@button") == output
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        'Thread("research"): dialog confirm "Sure?": dismissed\n'
+        'Thread("research"): navigated to http://x/y: HTTP 404\n'
+    )
+
+
+def test_action_with_only_a_status_line_prints_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub_local_backend(monkeypatch, "click ok\n")
+
+    Thread("research").click("@button")
+
+    assert capsys.readouterr() == ("", "")
+
+
+def test_accept_dialogs_marks_calls_inside_the_block_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = stub_local_backend(monkeypatch)
+    thread = Thread("research")
+
+    with thread.accept_dialogs(prompt_text="Grace"):
+        thread.click("@a")
+    thread.click("@b")
+    with pytest.raises(RuntimeError, match="boom"):
+        with thread.accept_dialogs():
+            raise RuntimeError("boom")
+    thread.click("@c")
+
+    inside, after, after_exception = (args for _name, args in client.calls)
+    assert inside["accept_dialogs"] is True and inside["prompt_text"] == "Grace"
+    assert "accept_dialogs" not in after and "prompt_text" not in after
+    assert "accept_dialogs" not in after_exception and "prompt_text" not in after_exception
+
+
+@pytest.mark.parametrize("prompt_text", [5, b"bytes", ["x"]])
+def test_accept_dialogs_rejects_a_non_string_prompt_text(monkeypatch: pytest.MonkeyPatch, prompt_text: object) -> None:
+    stub_local_backend(monkeypatch)
+
+    with pytest.raises(TypeError):
+        with Thread("research").accept_dialogs(prompt_text=prompt_text):
+            pass
+
+
+def test_accept_dialogs_blocks_of_two_python_threads_do_not_end_or_leak_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    client = stub_local_backend(monkeypatch)
+    handle = Thread("research")
+    # Each step waits for the previous one: T1 enters, T2 enters, T1 exits, T2 exits.
+    steps = [threading.Event() for _ in range(4)]
+    outside_while_t1_inside: list[dict[str, object]] = []
+
+    def t1() -> None:
+        with handle.accept_dialogs():
+            steps[0].set()
+            steps[1].wait(5)
+            handle.click("@t1-inside")
+        steps[2].set()
+        steps[3].wait(5)
+        handle.click("@t1-after")
+
+    def t2() -> None:
+        steps[0].wait(5)
+        with handle.accept_dialogs():
+            steps[1].set()
+            steps[2].wait(5)
+            handle.click("@t2-inside")
+        handle.click("@t2-after")
+        steps[3].set()
+
+    workers = [threading.Thread(target=t1), threading.Thread(target=t2)]
+    for worker in workers:
+        worker.start()
+    steps[1].wait(5)
+    # The main thread is outside any block while both others are inside theirs.
+    handle.click("@outside")
+    for worker in workers:
+        worker.join(10)
+
+    carried = {args["uid"]: "accept_dialogs" in args for _name, args in client.calls}
+    assert carried == {
+        "@outside": False,
+        "@t1-inside": True,
+        "@t2-inside": True,
+        "@t1-after": False,
+        "@t2-after": False,
+    }
+
+
+def test_action_output_is_split_only_on_newlines(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    stub_local_backend(monkeypatch, 'click ok\ndialog alert "a\u2028b": dismissed\n')
+
+    Thread("research").click("@button")
+
+    assert capsys.readouterr().err == 'Thread("research"): dialog alert "a\u2028b": dismissed\n'
+
+
+def test_failed_action_prints_its_page_events_and_reraises_the_same_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = BridgeToolError(backend_label="Stub", tool_name="click", detail="boom", page_events="dialog alert \"x\": dismissed\n")
+
+    class FailingBackend(FakeBackend):
+        def click(self, target: str) -> str:
+            raise error
+
+    use_backend(monkeypatch, FailingBackend([], []))
+
+    with pytest.raises(BridgeToolError) as raised:
+        Thread("research").click("@button")
+
+    assert raised.value is error
+    assert capsys.readouterr().err == 'Thread("research"): dialog alert "x": dismissed\n'

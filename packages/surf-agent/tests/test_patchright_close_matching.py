@@ -470,3 +470,57 @@ def test_close_with_a_running_bridge_sends_the_close_call(tmp_path: Path) -> Non
 
     assert urlopen.call_count == 1
     assert json.loads(urlopen.call_args.args[0].data)["name"] == "close"
+
+
+def listed_threads(runtime: PatchrightRuntime) -> list[str]:
+    return [row["thread"] for row in json.loads(runtime.call("list", {}))["pages"]]
+
+
+def test_failed_close_keeps_the_thread_listed_until_a_later_close_succeeds(tmp_path: Path) -> None:
+    events: list[str] = []
+    page = Page(events, "main", close_error=RuntimeError("cannot close"))
+    runtime = runtime_with_pages(tmp_path, {"main": (page, 10)})
+
+    with pytest.raises(RuntimeError, match="cannot close"):
+        runtime.call("close", {"thread": "main"})
+    assert listed_threads(runtime) == ["main"]
+
+    page.close_error = None
+    assert runtime.call("close", {"thread": "main"}) == "closed\n"
+    assert page.closed is True
+    assert listed_threads(runtime) == []
+
+
+def test_new_keeps_the_old_thread_listed_when_closing_its_pages_fails(tmp_path: Path) -> None:
+    events: list[str] = []
+    page = Page(events, "main", close_error=RuntimeError("cannot close"))
+    runtime = runtime_with_pages(tmp_path, {"main": (page, 10)})
+
+    with pytest.raises(RuntimeError, match="cannot close"):
+        runtime.call("new", {"thread": "main"})
+    assert listed_threads(runtime) == ["main"]
+
+    page.close_error = None
+    assert runtime.call("close", {"thread": "main"}) == "closed\n"
+    assert page.closed is True
+    assert listed_threads(runtime) == []
+
+
+def test_bridge_startup_failure_shows_how_to_run_the_bridge_in_the_foreground(tmp_path: Path) -> None:
+    client = PatchrightBridgeClient(timeout_s=1, port=9555, profile_dir=tmp_path / "profile")
+
+    with (
+        patch.object(client, "_health_ok", return_value=False),
+        patch("surf_agent.backends.local_bridge.subprocess.Popen"),
+        # A deadline already past: the wait loop never runs.
+        patch("surf_agent.backends.local_bridge.CHROME_NEW_WINDOW_TIMEOUT_S", -1.0),
+        patch("surf_agent.backends.local_bridge.time.sleep"),
+        pytest.raises(SurfAgentError, match="did not become healthy") as raised,
+    ):
+        client._ensure_running()
+
+    message = str(raised.value)
+    assert "-m surf_agent.backends.patchright.bridge" in message
+    assert "--port 9555" in message
+    # Health never depends on Chrome, so a missing Chrome cannot be why startup failed.
+    assert "Google Chrome" not in message

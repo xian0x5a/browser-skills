@@ -152,3 +152,26 @@ def test_interprocess_lock_serializes_import_and_second_health_recheck_avoids_du
             launched.append(True)
     assert importer.calls == [False, False]
     assert launched == []
+
+
+@pytest.mark.parametrize("guard", ["locked", "launch_guard"])
+def test_oserror_from_the_guarded_code_is_not_reported_as_a_lock_failure(tmp_path: Path, guard: str) -> None:
+    coordinator = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state")
+    failure = PermissionError(13, "Permission denied", "patchright-bridge.log")
+    context = coordinator.locked() if guard == "locked" else coordinator.launch_guard(health_check=lambda: False)
+
+    with pytest.raises(OSError) as raised:
+        with context:
+            raise failure
+
+    assert raised.value is failure
+
+
+def test_failure_to_acquire_the_lock_is_reported_as_a_lock_failure(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+    coordinator = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=blocker / "state")
+
+    with pytest.raises(SurfAgentError, match="could not acquire browser lifecycle lock"):
+        with coordinator.locked():
+            pytest.fail("the lock cannot be held when its directory cannot be created")

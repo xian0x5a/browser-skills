@@ -10,6 +10,7 @@ import pytest
 from runtime_driver import running_bridge
 from surf_agent.backends.base import WaitConditions
 from surf_agent.backends.bridge_common import BridgeCodedError
+from surf_agent.backends.patchright.bridge import PAGE_LOAD_TIMEOUT_MS
 from surf_agent.backends.local_bridge import LocalBridgeBackend, LocalBridgeClient
 from surf_agent.errors import ErrorCode, SurfAgentError
 from surf_agent.thread import Thread
@@ -189,3 +190,28 @@ def test_text_target_reaches_the_bridge(local_thread) -> None:
         ("text", {"thread": "research"}),
         ("text", {"thread": "research", "target": "@e5"}),
     ]
+
+
+class TimeoutRecordingClient:
+    def __init__(self) -> None:
+        self.extra_timeout_s: list[float] = []
+
+    def call_tool(self, name: str, args: dict[str, object], *, extra_timeout_s: float = 0.0) -> str:
+        self.extra_timeout_s.append(extra_timeout_s)
+        return f"{name} ok\n"
+
+
+@pytest.mark.parametrize(
+    "navigate",
+    [lambda backend: backend.open("https://example.test/"), lambda backend: backend.back()],
+    ids=["open", "back"],
+)
+def test_navigation_transport_timeout_covers_the_page_load_wait(navigate) -> None:
+    client = TimeoutRecordingClient()
+    backend = LocalBridgeBackend(SimpleNamespace(thread="research"), client=client, welcome_url=lambda: "about:blank")
+    backend.client_attr = "unused"
+
+    navigate(backend)
+
+    # The bridge holds the response for up to the page-load wait; transport must outlast it.
+    assert client.extra_timeout_s and client.extra_timeout_s[0] >= PAGE_LOAD_TIMEOUT_MS / 1000

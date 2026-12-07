@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Sequence
 
-from ..constants import CHROME_NEW_WINDOW_TIMEOUT_S, DEFAULT_WAIT_TIMEOUT_MS
+from ..constants import CHROME_NEW_WINDOW_TIMEOUT_S, DEFAULT_WAIT_TIMEOUT_MS, PAGE_LOAD_TIMEOUT_MS
 from ..errors import BridgeToolError, BridgeUnavailable, ErrorCode, SurfAgentError
 from ..snapshots import snapshot_capture_from_page
 from .base import AgentPage, ScreenshotOptions, WaitConditions
@@ -305,10 +305,10 @@ class LocalBridgeBackend:
         )
 
     def open(self, url: str) -> str:
-        return self._call("open", {"url": url})
+        return self._call_holding("open", {"url": url}, PAGE_LOAD_TIMEOUT_MS)
 
     def new(self) -> str:
-        return self._call("new", {"url": self.welcome_url()})
+        return self._call_holding("new", {"url": self.welcome_url()}, PAGE_LOAD_TIMEOUT_MS)
 
     def snapshot(self) -> str:
         return self._call("snapshot")
@@ -354,7 +354,7 @@ class LocalBridgeBackend:
         return self.client.call_tool(name, self._thread_args(payload), extra_timeout_s=hold_ms / 1000)
 
     def back(self) -> str:
-        return self._call("back")
+        return self._call_holding("back", {}, PAGE_LOAD_TIMEOUT_MS)
 
     def answer_dialog(self, accept: bool, prompt_text: str | None) -> str:
         return self._call("answer-dialog", {"accept": accept, "prompt_text": prompt_text})

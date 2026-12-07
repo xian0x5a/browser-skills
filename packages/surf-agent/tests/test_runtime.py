@@ -165,7 +165,7 @@ class RuntimeTests(unittest.TestCase):
             def close(self):
                 self.closed = True
 
-            def goto(self, url, wait_until=None):
+            def goto(self, url, wait_until=None, timeout=None):
                 self.url = url
 
         class FakeSession:
@@ -290,7 +290,7 @@ class RuntimeTests(unittest.TestCase):
             def close(self):
                 self.closed = True
 
-            def goto(self, url, wait_until=None):
+            def goto(self, url, wait_until=None, timeout=None):
                 raise RuntimeError(patchright_bridge.CLOSED_TARGET_MESSAGE)
 
         class CreatedPage:
@@ -309,7 +309,7 @@ class RuntimeTests(unittest.TestCase):
             def close(self):
                 self.closed = True
 
-            def goto(self, url, wait_until=None):
+            def goto(self, url, wait_until=None, timeout=None):
                 self.goto_calls.append(url)
                 self.url = url
 
@@ -398,7 +398,7 @@ class RuntimeTests(unittest.TestCase):
             def close(self):
                 self.closed = True
 
-            def goto(self, url, wait_until=None):
+            def goto(self, url, wait_until=None, timeout=None):
                 self.url = url
 
         class FakeSession:
@@ -569,7 +569,7 @@ class RuntimeTests(unittest.TestCase):
             def is_closed(self):
                 return self.closed
 
-            def goto(self, url, wait_until=None):
+            def goto(self, url, wait_until=None, timeout=None):
                 self.url = url
 
             def locator(self, selector):

@@ -20,6 +20,11 @@ SNAPSHOT_DIFF_MIN_SAVED_CHARS = 250
 SNAPSHOT_DIFF_MAX_HUNKS = 8
 # Matches the former fixed text-wait timeout so `wait("text")` keeps its behavior.
 DEFAULT_WAIT_TIMEOUT_MS = 10_000
+# How long a call that navigates, such as open() or back(), waits for its page to reach
+# DOMContentLoaded: Playwright's default navigation timeout. It exceeds the transport
+# timeout, so the client waits that much longer for these calls, and a stalled page ends
+# in action_timeout instead of outcome_unknown (issue #103).
+PAGE_LOAD_TIMEOUT_MS = 30_000
 # Search order for the default browser: Linux executable names on PATH, then the
 # macOS app bundles, system-wide before per-user.
 _MACOS_CHROME_BUNDLE = "Google Chrome.app/Contents/MacOS/Google Chrome"

@@ -16,7 +16,13 @@ from pathlib import Path
 from patchright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError, async_playwright
 from platformdirs import PlatformDirs
 from typing import Any, NoReturn
-from ...constants import DEFAULT_PATCHRIGHT_APP_ID, DEFAULT_WAIT_TIMEOUT_MS, PATCHRIGHT_BACKEND, POPUP_THREAD_SEPARATOR
+from ...constants import (
+    DEFAULT_PATCHRIGHT_APP_ID,
+    DEFAULT_WAIT_TIMEOUT_MS,
+    PAGE_LOAD_TIMEOUT_MS,
+    PATCHRIGHT_BACKEND,
+    POPUP_THREAD_SEPARATOR,
+)
 from ...errors import ErrorCode
 from ...snapshots import input_value_lines, mask_input_values
 from .constants import CONTEXT_RESTART_REQUIRED
@@ -140,10 +146,6 @@ DOCUMENT_READY_SCRIPT = (
 )
 # Between readiness checks that keep failing at once (see _wait_for_document_ready).
 DOCUMENT_READY_RETRY_INTERVAL_S = 0.1
-# Playwright's default timeout, which bounded back()'s wait for its page to load while
-# Playwright ran that wait. Longer than the client's 15 s transport timeout, as open()'s
-# navigation is too (issue #103).
-PAGE_LOAD_TIMEOUT_MS = 30_000
 # Chrome's Page.resetNavigationHistory error while a back/forward navigation is pending.
 HISTORY_NAVIGATION_PENDING_MESSAGE = "History cannot be pruned"
 # The windowless launch relies on Patchright skipping its first-page wait; if a
@@ -588,7 +590,7 @@ class PatchrightRuntime:
 
             async def open_page(slot: PageSlot) -> str:
                 self.network.clear(slot.page)
-                await self._maybe_await(slot.page.goto(url, wait_until="domcontentloaded"))
+                await self._load_page(f"open {url}", lambda: slot.page.goto(url, wait_until="domcontentloaded", timeout=0))
                 return self._format_opened(slot.page)
 
             try:
@@ -600,14 +602,12 @@ class PatchrightRuntime:
                 return self._format_opened(slot.page)
         slot = await self._page(thread)
         if name == "back":
-            await self._maybe_await(slot.page.go_back(wait_until="commit"))
-            try:
-                async with asyncio.timeout(PAGE_LOAD_TIMEOUT_MS / 1000):
-                    await self._wait_for_document_ready(slot.page)
-            except TimeoutError:
-                raise BridgeCodedError(
-                    ErrorCode.ACTION_TIMEOUT, f"went back, but the page has not loaded in {PAGE_LOAD_TIMEOUT_MS}ms"
-                ) from None
+
+            async def go_back() -> None:
+                await self._maybe_await(slot.page.go_back(wait_until="commit", timeout=0))
+                await self._wait_for_document_ready(slot.page)
+
+            await self._load_page("back", go_back)
             return self._format_opened(slot.page)
         if name == "text":
             target = args.get("target")
@@ -810,9 +810,23 @@ class PatchrightRuntime:
             # Navigate here rather than handing the URL to Target.createTarget: the target
             # appears before that navigation commits, so the page came back without its URL
             # or content, and under Patchright 1.60 never left about:blank (issue #38).
-            await self._maybe_await(page.goto(url, wait_until="domcontentloaded"))
+            await self._load_page(f"open {url}", lambda: page.goto(url, wait_until="domcontentloaded", timeout=0))
             await self._forget_blank_history_entry(page)
         return slot
+
+    async def _load_page(self, call: str, navigate: Callable[[], Any]) -> None:
+        """Run navigate, which loads a page with Playwright's own timeout disabled, within PAGE_LOAD_TIMEOUT_MS.
+
+        One deadline for the whole load, so a stall before the response headers and one
+        after its first bytes both end in the same classified error (issue #103).
+        """
+        try:
+            async with asyncio.timeout(PAGE_LOAD_TIMEOUT_MS / 1000):
+                await self._maybe_await(navigate())
+        except TimeoutError:
+            raise BridgeCodedError(
+                ErrorCode.ACTION_TIMEOUT, f"{call}: the page has not loaded in {PAGE_LOAD_TIMEOUT_MS}ms; it may still be loading"
+            ) from None
 
     async def _adopt_if_popup(self, page: Any) -> None:
         """Give a popup to the thread whose page opened it, directly or through other tabs, as a popup thread (docs/adr/0012)."""

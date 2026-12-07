@@ -39,7 +39,7 @@ class FakePage:
     async def close(self):
         self.closed = True
 
-    async def goto(self, url, wait_until=None):
+    async def goto(self, url, wait_until=None, timeout=None):
         self.url = url
 
     async def wait_for_timeout(self, milliseconds):

@@ -1,29 +1,33 @@
-"""Distribute every skill and its references, without bundling the runtime."""
+"""Distribute every skill with its references and the runtime the browser skill ships."""
 
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
 import pytest
 
 
-def test_shipped_browser_skill_has_an_immutable_runtime_pin():
-    root = Path(__file__).resolve().parents[1]
-    revision = (root / "skills/browser/runtime-revision").read_text().strip()
-    assert re.fullmatch(r"[0-9a-f]{40}", revision), (
-        "Publish the tested runtime and pin its full commit before distributing the skill"
-    )
-
-
 @pytest.mark.skipif(shutil.which("npm") is None, reason="npm is needed to inspect the skill package")
 def test_skill_distribution_contains_executable_payload():
     root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        ["npm", "pack", "--dry-run", "--json", "--ignore-scripts"],
-        cwd=root, capture_output=True, text=True, check=True, timeout=20,
-    )
+    # Exercise the cache exclusions with files npm would otherwise ship.
+    source = root / "skills/browser/packages/surf-agent/src"
+    stray = [source / "__pycache__/x.pyc", source / ".pytest_cache/state"]
+    created = [path for path in stray if not path.parent.exists()]
+    for path in stray:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("cache")
+    try:
+        result = subprocess.run(
+            ["npm", "pack", "--dry-run", "--json", "--ignore-scripts"],
+            cwd=root, capture_output=True, text=True, check=True, timeout=20,
+        )
+    finally:
+        for path in stray:
+            path.unlink()
+        for path in created:
+            path.parent.rmdir()
     packed = json.loads(result.stdout)
     # npm 12 keys the report by package name; earlier versions return a list.
     (package,) = packed.values() if isinstance(packed, dict) else packed
@@ -33,12 +37,24 @@ def test_skill_distribution_contains_executable_payload():
         for pattern in ("skills/*/SKILL.md", "skills/*/docs/**/*.md")
         for path in root.glob(pattern)
     }
-    assert documents | {
+    runtime = {
+        path.relative_to(root).as_posix()
+        for distribution in ("surf-agent", "surf-google-search")
+        for path in [root / "skills/browser/packages" / distribution / "pyproject.toml",
+                     *(root / "skills/browser/packages" / distribution / "src").rglob("*.py")]
+        if "__pycache__" not in path.parts
+    }
+    assert len(runtime) > 2
+    assert documents | runtime | {
         "skills/browser/scripts/run.py",
-        "skills/browser/runtime-revision",
         "skills/google-search/scripts/run.py",
     } <= paths
-    assert not any(path.startswith("packages/") for path in paths), "the skill installs its runtime, not bundled source"
+    assert not any(path.endswith("runtime-revision") for path in paths)
+    assert not any(path.startswith("tests/") or "/tests/" in path for path in paths)
+    assert not any(
+        "__pycache__" in path or path.endswith(".pyc") or ".pytest_cache" in path
+        for path in paths
+    )
 
 
 def test_every_skill_frontmatter_parses_as_yaml():

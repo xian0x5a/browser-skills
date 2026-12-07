@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from surf_agent.config import CookieScope, resolve_cookie_source
-from surf_agent.cookie_import import CookieImporter
+from surf_agent.cookie_import import CookieImporter, count_scoped_rows
 from surf_agent.errors import SurfAgentError
 
 
@@ -113,13 +113,57 @@ def test_expired_source_cookies_are_not_imported(tmp_path: Path, destination_exi
 
     result = importer(tmp_path, source_root, destination).run(force=True)
 
-    assert result.imported_rows == 2
+    assert result.imported_rows == 1
     surviving_expired = [(".example.com", "expired", "still-valid", "")] if destination_exists else []
     assert rows(destination / "Default" / "Cookies") == [
         *surviving_expired,
         (".example.com", "persistent", "fresh", ""),
-        (".example.com", "session", "fresh", ""),
     ]
+
+
+@pytest.mark.parametrize("all_domains", [False, True])
+@pytest.mark.parametrize("destination_exists", [False, True])
+def test_session_only_source_cookies_are_never_imported(tmp_path: Path, destination_exists: bool, all_domains: bool) -> None:
+    source_root = tmp_path / "google-chrome"
+    source = make_profile(source_root)
+    put(source, ".example.com", "session", "login", expires_utc=SESSION_EXPIRY)
+    put(source, ".example.com", "partitioned-session", "login", partition="https://top.example", expires_utc=SESSION_EXPIRY)
+    put(source, ".example.com", "persistent", "fresh")
+    destination = tmp_path / "destination"
+    if destination_exists:
+        put(make_profile(destination), ".other.test", "keep", "destination")
+
+    result = importer(tmp_path, source_root, destination, all_domains=all_domains).run(force=True)
+
+    assert result.imported_rows == 1
+    kept = [(".other.test", "keep", "destination", "")] if destination_exists else []
+    assert rows(destination / "Default" / "Cookies") == [(".example.com", "persistent", "fresh", ""), *kept]
+
+
+@pytest.mark.parametrize("all_domains", [False, True])
+def test_session_only_source_cookie_leaves_matching_destination_cookie_unchanged(tmp_path: Path, all_domains: bool) -> None:
+    source_root = tmp_path / "google-chrome"
+    source = make_profile(source_root)
+    put(source, ".example.com", "session", "from-source", expires_utc=SESSION_EXPIRY)
+    destination = tmp_path / "destination"
+    dest = make_profile(destination)
+    put(dest, ".example.com", "session", "from-destination")
+
+    result = importer(tmp_path, source_root, destination, all_domains=all_domains).run(force=True)
+
+    assert result.imported_rows == 0
+    assert rows(dest) == [(".example.com", "session", "from-destination", "")]
+
+
+@pytest.mark.parametrize("all_domains", [False, True])
+def test_scoped_row_count_excludes_session_only_cookies(tmp_path: Path, all_domains: bool) -> None:
+    source_root = tmp_path / "google-chrome"
+    source = make_profile(source_root)
+    put(source, ".example.com", "session", "login", expires_utc=SESSION_EXPIRY)
+    put(source, ".example.com", "persistent", "fresh")
+    config = importer(tmp_path, source_root, tmp_path / "destination", all_domains=all_domains).config
+
+    assert count_scoped_rows(source, config) == 1
 
 
 def test_all_domains_is_still_upsert_only(tmp_path: Path) -> None:

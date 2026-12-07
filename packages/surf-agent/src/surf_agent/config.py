@@ -255,6 +255,11 @@ def load_config(path: Path) -> dict[str, Any]:
 def write_config(path: Path, config: dict[str, Any]) -> None:
     if not isinstance(config, dict):
         raise SurfAgentError("surf-agent config must contain a JSON object", exit_code=2)
+    write_config_text(path, json.dumps(config, sort_keys=True) + "\n")
+
+
+def write_config_text(path: Path, text: str) -> None:
+    """Replace the config file with text at once, readable by the user only."""
     temp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -262,8 +267,7 @@ def write_config(path: Path, config: dict[str, Any]) -> None:
         temp_path = Path(temp_name)
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(config, stream, sort_keys=True)
-            stream.write("\n")
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp_path, path)

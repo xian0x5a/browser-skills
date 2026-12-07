@@ -232,6 +232,9 @@ class PatchrightRuntime:
     async def call_async(self, name: str, args: dict[str, Any]) -> str:
         if name == "stop":
             return await self.stop_async()
+        if name == "stop-if-idle":
+            # Not counted as a call in flight, or it would always find one.
+            return await self._stop_if_idle()
         self._raise_if_stopping()
         self._calls_in_flight += 1
         thread = str(args.get("thread") or "default")
@@ -767,18 +770,50 @@ class PatchrightRuntime:
             print(f"surf-agent: warning: could not stop Patchright bridge cleanly: {exc}", file=sys.stderr)
         return True
 
+    async def _stop_if_idle(self) -> str:
+        """Stop the browser unless that would close a tab or cut a call short (issue #86)."""
+        # A stop already under way has nothing left to refuse, and its Chrome may be going.
+        if self._stopping:
+            return await self.stop_async()
+        tabs = await self._chrome_tabs()
+        # Checked after that round trip, which a call, or a stop, may have come in during.
+        if not self._stopping and (tabs or self._is_busy()):
+            raise BridgeCodedError(
+                ErrorCode.BROWSER_IN_USE, f"the browser is in use, so it was not stopped: {self._usage(len(tabs))}"
+            )
+        # No await since the check: a call from here on is told to wait for the restart.
+        self._stopping = True
+        return await self.stop_async()
+
+    def _usage(self, tab_count: int) -> str:
+        threads = sorted(name for name, slot in self.pages.items() if self._page_is_open(slot.page))
+        # Chrome's list holds tabs Patchright never reported; Patchright's a page that Chrome
+        # listed under another type.
+        other_tabs = max(tab_count, len(self._visible_pages())) - len(threads)
+        parts = []
+        if threads:
+            parts.append("open threads: " + ", ".join(threads))
+        if other_tabs > 0:
+            parts.append(f"{other_tabs} other tab{'s' if other_tabs > 1 else ''} open in Surf's window")
+        if self._calls_in_flight:
+            parts.append("a call is running")
+        return "; ".join(parts)
+
     async def _chrome_lists_tabs(self) -> bool:
+        return bool(await self._chrome_tabs())
+
+    async def _chrome_tabs(self) -> list[dict[str, Any]]:
         # Patchright reports a tab only once its first navigation commits, so a popup still
         # loading is a tab of Chrome's but not a page of Patchright's; stopping would kill it.
         if self.browser_or_context is None:
-            return False
+            return []
         try:
-            return bool(await list_tabs(await self._popups.watch()))
+            return await list_tabs(await self._popups.watch())
         except Exception as exc:
             if not self._is_closed_target_error(exc):
                 raise
             # Chrome is gone, and every tab with it.
-            return False
+            return []
 
     def _is_busy(self) -> bool:
         # An in-flight call may be creating a window that is not visible yet.

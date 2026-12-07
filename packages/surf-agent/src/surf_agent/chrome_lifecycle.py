@@ -12,6 +12,12 @@ from .errors import SurfAgentError
 from .processes import iter_process_args
 
 
+# Per thread, how deep it holds each lock file. Module-wide, not per coordinator: every
+# SurfAgent builds its own, and a second flock() of the file in one process would wait on
+# the first forever.
+_held_locks = threading.local()
+
+
 class CookieImportRunner(Protocol):
     def run(self, force: bool) -> object: ...
 
@@ -31,7 +37,6 @@ class ChromeLifecycleCoordinator:
         self.state_root = state_root
         self.importer = importer
         self.process_inspector = process_inspector or (lambda _path: False)
-        self._local = threading.local()
 
     @property
     def lock_file(self) -> Path:
@@ -72,20 +77,25 @@ class ChromeLifecycleCoordinator:
 
     @contextlib.contextmanager
     def locked(self) -> Iterator[None]:
-        depth = getattr(self._local, "depth", 0)
-        if depth:
-            self._local.depth = depth + 1
+        """Hold the lifecycle lock; a thread holding it already, through any coordinator, re-enters."""
+        if not hasattr(_held_locks, "depths"):
+            _held_locks.depths = {}
+        depths: dict[Path, int] = _held_locks.depths
+        # Resolved: coordinators may name one file through a symlink or a relative path.
+        lock_file = self.lock_file.resolve()
+        if depths.get(lock_file):
+            depths[lock_file] += 1
             try:
                 yield
             finally:
-                self._local.depth -= 1
+                depths[lock_file] -= 1
             return
         descriptor = self._acquire_lock()
-        self._local.depth = 1
+        depths[lock_file] = 1
         try:
             yield
         finally:
-            self._local.depth = 0
+            del depths[lock_file]
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             finally:

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Run the Google Search CLI with the runtime pinned by the sibling browser skill."""
+"""Run the Google Search CLI with the runtime shipped in the sibling browser skill."""
 
 import importlib.util
 import os
 from pathlib import Path
 import sys
 
-# Sharing the browser skill's launcher and pin keeps both skills on one surf-agent revision,
-# since they drive the same browser and state without a version handshake.
+# The browser skill ships both runtime packages, so asking its launcher for both keeps
+# them at one revision: they drive the same browser and state without a version handshake.
 SURF_LAUNCHER = Path(__file__).resolve().parents[2] / "browser" / "scripts" / "run.py"
 
 
@@ -28,9 +28,7 @@ def main():
         return 2
     requirements = [
         surf.dependency_requirement(),
-        surf.dependency_requirement(
-            "surf-google-search", override_variable="SURF_GOOGLE_SEARCH_DEPENDENCY",
-        ),
+        surf.dependency_requirement("surf-google-search"),
     ]
     if None in requirements:
         return 2
@@ -38,7 +36,7 @@ def main():
     if uv_command is None:
         return 127
     # -P keeps the caller's working directory off sys.path, so a same-named local
-    # module cannot shadow the pinned package.
+    # module cannot shadow the installed package.
     os.execv(uv_command[0], [*uv_command, "-P", "-m", "surf_google_search", *sys.argv[1:]])
 
 

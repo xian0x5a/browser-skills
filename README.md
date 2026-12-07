@@ -19,7 +19,7 @@ Supported platforms: Linux and macOS. Windows is unsupported.
 
 The launcher requires Python 3 and `uv`, selects Python 3.11, and supplies `surf-agent`, which includes Patchright. Google Chrome must be installed separately. Camoufox is not supported.
 
-The installed skill's `runtime-revision` selects its matching published runtime. Update the skill to receive runtime updates; no separate Surf runtime installation or dependency override is needed. Set `BROWSER_SKILL` to the absolute directory containing the installed browser `SKILL.md`, then validate setup:
+The browser skill ships its runtime under `skills/browser/packages/`, and the launcher installs it from there. Update the skill to receive runtime updates; no separate Surf runtime installation is needed. Set `BROWSER_SKILL` to the absolute directory containing the installed browser `SKILL.md`, then validate setup:
 
 ```bash
 python3 "$BROWSER_SKILL/scripts/run.py" - <<'PY'
@@ -33,7 +33,7 @@ PY
 
 ## Google Search CLI
 
-Google Search runs through `skills/google-search/scripts/run.py`, which installs its package at the browser skill's `runtime-revision`; install both skills together. See [setup](skills/google-search/docs/cli.md#setup).
+Google Search runs through `skills/google-search/scripts/run.py`, which installs its package from the browser skill's `packages/`; install and update both skills together. See [setup](skills/google-search/docs/cli.md#setup).
 
 ```bash
 python3 "$GOOGLE_SEARCH_SKILL/scripts/run.py" "latest Patchright documentation"
@@ -73,12 +73,12 @@ Surf's windows open in the background. On Linux, create a window rule matching a
 
 ```bash
 uv run pytest
-uv run ruff check packages tests benchmarks
+uv run ruff check skills tests benchmarks
 ```
 
-Skill payloads live under `skills/<skill>/`; Python packages under `packages/<dist-name>/`. For deliberate local development, build a wheel with `uv build packages/surf-agent --wheel --out-dir /tmp/surf-wheels`, then follow the [local-wheel validation procedure](skills/browser/docs/launcher.md#local-development-validation). This override is not part of normal browsing setup.
+Skill payloads live under `skills/<skill>/`. Both Python packages ship inside the browser skill under `skills/browser/packages/<dist-name>/`, with their tests in `tests/<dist-name>/`. The launchers install the packages beside them, so running a checkout's `skills/<skill>/scripts/run.py` exercises the working tree; [ADR 0015](docs/adr/0015-ship-the-runtime-inside-the-browser-skill.md) explains the layout.
 
-Projects import the same `surf_agent` package directly, without the launcher. Install the built wheel for local development; after publication, use `uv add` with the same commit-pinned Git requirement recorded by the launcher.
+Projects import the same `surf_agent` package directly, without the launcher: `uv add "surf-agent @ git+https://github.com/xian0x5a/browser-skills.git@<commit>#subdirectory=skills/browser/packages/surf-agent"`, or the package directory of a local checkout during development.
 
 ### Documentation boundaries
 
@@ -88,14 +88,13 @@ Projects import the same `surf_agent` package directly, without the launcher. In
 
 ## Installed acceptance
 
-Build a wheel and skill archive (`npm pack --pack-destination /tmp/surf-release`), then extract the archive outside this checkout. With Chrome available, run:
+Build a skill archive (`npm pack --pack-destination /tmp/surf-release`), then extract it outside this checkout. With Chrome available, run:
 
 ```bash
 BROWSER_INSTALLED_SKILL=/tmp/surf-release/package/skills/browser \
-SURF_AGENT_DEPENDENCY=/tmp/surf-wheels/surf_agent-0.1.0-py3-none-any.whl \
 SURF_TEST_LIVE_PATCHRIGHT=1 \
-uv run pytest tests/test_installed_workflow.py packages/surf-agent/tests/test_patchright_navigation.py \
-  packages/surf-agent/tests/test_patchright_network_capture.py
+uv run pytest tests/test_installed_workflow.py tests/surf-agent/test_patchright_navigation.py \
+  tests/surf-agent/test_patchright_network_capture.py
 ```
 
 The acceptance test uses isolated temporary profiles and a local website. It checks separate file/stdin invocations, browser reattachment, exact input, observations, navigation, persistent session retention, interpreter replacement with the browser preserved, and cleanup. Ordinary project imports and launcher failure/argument contracts are covered by `tests/test_skill_launcher.py`.

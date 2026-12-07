@@ -44,7 +44,6 @@ def bridge_client(tmp_path: Path):
             timeout_s=timeout_s,
             port=port,
             profile_dir=tmp_path,
-            startup_error="unused",
         )
 
     with bridges:

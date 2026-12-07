@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -27,7 +28,6 @@ class LocalBridgeClient:
         timeout_s: float,
         port: int,
         profile_dir: Path,
-        startup_error: str,
         bridge_args: Sequence[str] = (),
         timeout_hint: str = "",
         before_start: Callable[[], ContextManager[None]] | None = None,
@@ -37,7 +37,6 @@ class LocalBridgeClient:
         self.timeout_s = timeout_s
         self.port = port
         self.profile_dir = profile_dir
-        self.startup_error = startup_error
         self.bridge_args = tuple(bridge_args)
         self.timeout_hint = timeout_hint
         self.before_start = before_start
@@ -176,7 +175,12 @@ class LocalBridgeClient:
                 if self._health_ok():
                     return
                 time.sleep(0.25)
-        raise SurfAgentError(f"{self.backend_label} bridge did not become healthy; {self.startup_error}")
+        # The bridge's output is discarded (issue #73), and health never waits on Chrome,
+        # which launches on the first page call: only running the bridge shows the cause.
+        raise SurfAgentError(
+            f"{self.backend_label} bridge did not become healthy in {CHROME_NEW_WINDOW_TIMEOUT_S:g}s; "
+            f"to see why, run it in the foreground: {shlex.join(command)}"
+        )
 
     def _health_ok(self) -> bool:
         data = self._health_payload()

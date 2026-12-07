@@ -82,7 +82,6 @@ def local_client(tmp_path: Path) -> LocalBridgeClient:
         timeout_s=1.0,
         port=9555,
         profile_dir=tmp_path / "profile",
-        startup_error="bridge failed",
     )
 
 

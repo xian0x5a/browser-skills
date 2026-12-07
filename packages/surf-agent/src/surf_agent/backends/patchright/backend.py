@@ -126,6 +126,15 @@ class PatchrightBackend(LocalBridgeBackend):
         _runtime().stop_patchright_runtime(self.agent.patchright_profile_dir, port=self.agent.patchright_port)
         return 0
 
+    def bridge_stop_if_idle(self) -> None:
+        """Stop the bridge unless a thread, a tab or a call is open; BridgeToolError says which.
+
+        Unlike bridge_stop(), kills nothing: a bridge that does not answer is reported.
+        """
+        if self.client.call_tool_if_running("stop-if-idle", {}) is not None:
+            # The bridge answers once its browser stopped, then exits.
+            self.client._wait_until_stopped()
+
 
 def _runtime() -> Any:
     import surf_agent.runtime as runtime

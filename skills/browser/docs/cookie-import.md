@@ -60,7 +60,7 @@ Thread("research-42").close()
 print(Browser().import_cookies_for("github.com"))
 ```
 
-`import_cookies_for` adds the domain to the allowlist (an all-domain scope stays as is), stops the Surf browser, and imports. It refuses and names the open threads when any remain, because stopping the browser would close them; do not close other tasks' threads to get past it—report it to the user. Afterwards reopen the page with the same thread name.
+`import_cookies_for` adds the domain to the allowlist (an all-domain scope stays as is), stops the Surf browser, and imports. Stopping the browser would close every page in it, so it refuses, naming what is open and changing nothing, while a thread, a tab in Surf's window (a person's or a popup's), or another call is open. Do not close other tasks' threads or the user's tabs to get past it: report it to the user. Afterwards reopen the page with the same thread name.
 
 ## Force refresh
 

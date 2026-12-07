@@ -175,3 +175,84 @@ def test_failure_to_acquire_the_lock_is_reported_as_a_lock_failure(tmp_path: Pat
     with pytest.raises(SurfAgentError, match="could not acquire browser lifecycle lock"):
         with coordinator.locked():
             pytest.fail("the lock cannot be held when its directory cannot be created")
+
+
+def test_locked_is_reentrant_across_coordinators_sharing_a_lock_file(tmp_path: Path) -> None:
+    entered: list[str] = []
+
+    def nest() -> None:
+        outer = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state")
+        inner = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state")
+        with outer.locked():
+            with inner.locked():
+                entered.append("inner")
+
+    worker = threading.Thread(target=nest, daemon=True)
+    worker.start()
+    # A second flock() of the same file waits on the first forever; the join keeps that a failure.
+    worker.join(timeout=5)
+
+    assert not worker.is_alive(), "a second coordinator's locked() blocked inside the first's"
+    assert entered == ["inner"]
+
+
+@pytest.mark.parametrize("spelling", ["symlink", "relative"])
+def test_locked_is_reentrant_when_state_roots_spell_one_directory_differently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    real = tmp_path / "state"
+    real.mkdir()
+    if spelling == "symlink":
+        other = tmp_path / "link"
+        other.symlink_to(real)
+    else:
+        monkeypatch.chdir(tmp_path)
+        other = Path("state")
+    entered: list[str] = []
+
+    def nest() -> None:
+        outer = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=real)
+        inner = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=other)
+        with outer.locked():
+            with inner.locked():
+                entered.append("inner")
+
+    worker = threading.Thread(target=nest, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive(), "locked() blocked on a lock file this thread already holds under another spelling"
+    assert entered == ["inner"]
+
+
+def test_another_thread_waits_until_the_outer_lock_is_released(tmp_path: Path) -> None:
+    def coordinator() -> ChromeLifecycleCoordinator:
+        return ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state")
+
+    inner_released = threading.Event()
+    release_outer = threading.Event()
+    other_entered = threading.Event()
+
+    def holder() -> None:
+        with coordinator().locked():
+            with coordinator().locked():
+                pass
+            inner_released.set()
+            release_outer.wait(timeout=10)
+
+    def other() -> None:
+        with coordinator().locked():
+            other_entered.set()
+
+    holding = threading.Thread(target=holder, daemon=True)
+    holding.start()
+    # Never set on current code, where the nested locked() blocks the holder.
+    assert inner_released.wait(timeout=5), "the nested locked() never returned"
+    waiting = threading.Thread(target=other, daemon=True)
+    waiting.start()
+    # Leaving the nested block must not release the lock the outer block still holds.
+    assert not other_entered.wait(timeout=0.5), "another thread entered while the outer lock was held"
+    release_outer.set()
+    assert other_entered.wait(timeout=5), "another thread never got the lock after the outer release"
+    holding.join(timeout=5)
+    waiting.join(timeout=5)

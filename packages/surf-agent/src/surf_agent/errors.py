@@ -28,6 +28,7 @@ class ErrorCode(StrEnum):
     BRIDGE_UNAVAILABLE = "bridge_unavailable"
     OUTCOME_UNKNOWN = "outcome_unknown"
     DIALOG_OPEN = "dialog_open"
+    BROWSER_IN_USE = "browser_in_use"
 
 
 class SurfAgentError(RuntimeError):

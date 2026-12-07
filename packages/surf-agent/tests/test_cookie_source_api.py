@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import threading
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -9,6 +11,7 @@ import pytest
 
 from surf_agent.config import CookieSourceConfig
 from surf_agent import Browser, SurfAgentError
+from surf_agent.errors import BridgeToolError, ErrorCode
 
 
 def make_source(root: Path) -> None:
@@ -137,25 +140,77 @@ def configure_domain_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, a
 
 
 class DomainImportAgent:
-    def __init__(self, threads: list[dict[str, object]]) -> None:
+    """Records the order of lock, stop-if-idle, import and unlock.
+
+    refusal: the detail bridge_stop_if_idle() refuses with (code browser_in_use), as when the bridge finds something open.
+    stop_error: any other error bridge_stop_if_idle() fails with, as from a bridge running an older runtime.
+    import_error: what force_cookie_import() fails with, after the browser stopped.
+    scope_file: read at the moment of each event, to show what was on disk then.
+    stop_gate: called inside bridge_stop_if_idle(), under the lifecycle lock.
+    The lifecycle lock is a real lock, held between "lock" and "unlock".
+    """
+
+    def __init__(
+        self,
+        refusal: str | None = None,
+        scope_file: Path | None = None,
+        *,
+        stop_error: BridgeToolError | None = None,
+        import_error: SurfAgentError | None = None,
+        stop_gate=None,
+    ) -> None:
         self.events: list[str] = []
-        self._threads = threads
+        self.lock_attempts = 0
+        self.import_error = import_error
+        lock = threading.RLock()
+        self.scope_at: dict[str, list[str]] = {}
         agent = self
 
+        def record(event: str) -> None:
+            agent.events.append(event)
+            if scope_file is not None:
+                scope = json.loads(scope_file.read_text())["cookie_source"]["scope"]
+                agent.scope_at[event] = scope["domains"]
+
+        class Lifecycle:
+            @contextlib.contextmanager
+            def locked(self):
+                agent.lock_attempts += 1
+                with lock:
+                    record("lock")
+                    try:
+                        yield
+                    finally:
+                        record("unlock")
+
         class Backend:
-            def list_threads(self) -> list[dict[str, object]]:
-                return agent._threads
+            def bridge_stop_if_idle(self) -> None:
+                record("stop-if-idle")
+                if stop_gate is not None:
+                    stop_gate()
+                if stop_error is not None:
+                    raise stop_error
+                if refusal is not None:
+                    raise BridgeToolError(
+                        backend_label="Patchright", tool_name="stop-if-idle", detail=refusal, code=ErrorCode.BROWSER_IN_USE
+                    )
 
             def bridge_stop(self) -> int:
-                agent.events.append("stop")
-                return 0
+                raise AssertionError("import_cookies_for must not force-stop the bridge")
 
+            def list_threads(self) -> list[dict[str, object]]:
+                raise AssertionError("import_cookies_for must leave the thread check to the bridge")
+
+        self.lifecycle = Lifecycle()
         self.browser_backend = Backend()
+        self._record = record
 
     def force_cookie_import(self):
         from surf_agent.cookie_import import CookieImportResult
 
-        self.events.append("import")
+        self._record("import")
+        if self.import_error is not None:
+            raise self.import_error
         return CookieImportResult(imported_rows=2, destination=Path("/dest/Cookies"))
 
 
@@ -163,42 +218,132 @@ def test_import_cookies_for_adds_domain_then_restarts_and_imports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = configure_domain_scope(tmp_path, monkeypatch)
-    agent = DomainImportAgent(threads=[])
+    agent = DomainImportAgent(scope_file=config)
     monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
 
     result = Browser().import_cookies_for("GitHub.com")
 
     assert result.imported_rows == 2
-    assert agent.events == ["stop", "import"]
+    # The browser stops first, the scope is written only then, and the lock covers all of it.
+    assert agent.events == ["lock", "stop-if-idle", "import", "unlock"]
+    assert agent.scope_at["stop-if-idle"] == ["example.com"]
+    assert agent.scope_at["import"] == ["example.com", "github.com"]
     assert json.loads(config.read_text())["cookie_source"]["scope"]["domains"] == ["example.com", "github.com"]
 
 
-def test_import_cookies_for_refuses_while_threads_are_open(
+def test_import_cookies_for_refused_stop_changes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = configure_domain_scope(tmp_path, monkeypatch)
-    before = config.read_text()
-    agent = DomainImportAgent(threads=[{"thread": "other-task", "page_id": 1, "url": "https://a.test", "title": "A"}])
+    before = config.read_bytes()
+    agent = DomainImportAgent(refusal="threads open: other-task; 2 other tabs open")
     monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
 
-    with pytest.raises(SurfAgentError, match="other-task"):
+    with pytest.raises(SurfAgentError, match="other-task.*2 other tabs") as refusal:
         Browser().import_cookies_for("github.com")
 
-    assert agent.events == []
-    assert config.read_text() == before
+    assert "before importing cookies" in str(refusal.value)
+    assert refusal.value.code == ErrorCode.BROWSER_IN_USE
+    assert agent.events == ["lock", "stop-if-idle", "unlock"]
+    assert config.read_bytes() == before
+
+
+def test_import_cookies_for_failed_import_leaves_the_scope_unextended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = configure_domain_scope(tmp_path, monkeypatch)
+    before = config.read_bytes()
+    failure = SurfAgentError("Surf's profile is still in use")
+    agent = DomainImportAgent(import_error=failure)
+    monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
+
+    with pytest.raises(SurfAgentError) as raised:
+        Browser().import_cookies_for("github.com")
+
+    assert raised.value is failure
+    # A scope naming a domain nothing imported would be imported by the next unrelated start.
+    assert config.read_bytes() == before
+
+
+def test_concurrent_import_cookies_for_calls_both_land_in_the_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = configure_domain_scope(tmp_path, monkeypatch)
+    second_at_lock = threading.Event()
+    gate_entered = threading.Event()
+    agent: DomainImportAgent
+
+    def hold_until_second_call_reaches_the_lock() -> None:
+        gate_entered.set()
+        # The first call holds the lock here; the second must have read its config before
+        # the first writes, unless reading waits for the lock.
+        assert second_at_lock.wait(timeout=5), "the second call never reached the lifecycle lock"
+        # Time for a second call that read the config before the lock to go on to wait for it.
+        threading.Event().wait(0.3)
+
+    agent = DomainImportAgent(stop_gate=hold_until_second_call_reaches_the_lock)
+    original_locked = agent.lifecycle.locked
+
+    @contextlib.contextmanager
+    def locked_signalling_arrivals():
+        if gate_entered.is_set():
+            second_at_lock.set()
+        with original_locked():
+            yield
+
+    agent.lifecycle.locked = locked_signalling_arrivals
+    monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
+    errors: list[BaseException] = []
+
+    def call(domain: str) -> None:
+        try:
+            Browser().import_cookies_for(domain)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    first = threading.Thread(target=call, args=("github.com",), daemon=True)
+    first.start()
+    assert gate_entered.wait(timeout=5)
+    second = threading.Thread(target=call, args=("gitlab.com",), daemon=True)
+    second.start()
+    first.join(timeout=10)
+    second.join(timeout=10)
+
+    assert errors == []
+    domains = json.loads(config.read_text())["cookie_source"]["scope"]["domains"]
+    assert domains == ["example.com", "github.com", "gitlab.com"]
+
+
+def test_import_cookies_for_other_bridge_failure_propagates_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = configure_domain_scope(tmp_path, monkeypatch)
+    before = config.read_bytes()
+    failure = BridgeToolError(
+        backend_label="Patchright", tool_name="stop-if-idle", detail="unsupported Patchright command: stop-if-idle"
+    )
+    agent = DomainImportAgent(stop_error=failure)
+    monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
+
+    with pytest.raises(BridgeToolError) as raised:
+        Browser().import_cookies_for("github.com")
+
+    assert raised.value is failure
+    assert "before importing cookies" not in str(raised.value)
+    assert config.read_bytes() == before
 
 
 def test_import_cookies_for_keeps_all_domain_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = configure_domain_scope(tmp_path, monkeypatch, all_domains=True)
-    agent = DomainImportAgent(threads=[])
+    agent = DomainImportAgent()
     monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
 
     Browser().import_cookies_for("github.com")
 
     assert json.loads(config.read_text())["cookie_source"]["scope"] == {"all_domains": True, "domains": []}
-    assert agent.events == ["stop", "import"]
+    assert agent.events == ["lock", "stop-if-idle", "import", "unlock"]
 
 
 def test_import_cookies_for_requires_configured_source(
@@ -265,7 +410,7 @@ def test_import_cookies_for_keeps_exclusions_when_extending_allowlist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = configure_domain_scope(tmp_path, monkeypatch, exclude_domains=["bank.com"], exclude_google=True)
-    agent = DomainImportAgent(threads=[])
+    agent = DomainImportAgent()
     monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
 
     Browser().import_cookies_for("github.com")
@@ -280,7 +425,7 @@ def test_import_cookies_for_resaves_legacy_google_allowlist_without_excluded_ent
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = configure_domain_scope(tmp_path, monkeypatch, domains=["github.com", "google.com"])
-    agent = DomainImportAgent(threads=[])
+    agent = DomainImportAgent()
     monkeypatch.setattr("surf_agent.browser.SurfAgent", lambda **_kwargs: agent)
 
     Browser().import_cookies_for("example.org")

@@ -209,7 +209,7 @@ Explicit refresh; the result has `imported_rows`, `skipped`, `destination`.
 
 ### `browser.import_cookies_for(domain) -> CookieImportResult`
 
-Adds one consented domain to the configured scope, stops the browser, and imports. Refuses, naming them, while any thread is open, and refuses a domain the scope excludes.
+Adds one consented domain to the configured scope, stops the browser, and imports. Stopping would close every page, so it raises `browser_in_use`, naming what is open and changing nothing, while a thread, a tab in Surf's window, or another call is open. A failed import leaves the scope as it was too. It also refuses a domain the scope excludes.
 
 ### `browser.stop_bridge() -> None`
 
@@ -237,6 +237,7 @@ Closes remembered pages whose thread names match the glob, with the popups and t
 - `page_closed`: The page closed during the call. Inspect with `is_open()` before reopening. A popup thread never reopens; the message names its thread's pages still open.
 - `page_zoomed`: From `screenshot()`: the page's browser zoom is not 100%, so the image would show the wrong area. Surf clears saved zoom when it starts Chrome, so someone changed zoom during the session: for this site, or Chrome's default in Settings. Ask them to press Ctrl+0 (Cmd+0 on macOS) in the window, or set Settings > Appearance > Page zoom to 100% if that does not help. Otherwise call `browser.stop_bridge()`, which closes every thread, and reopen the page.
 - `dialog_open`: A `confirm` or `prompt` waits for an answer, quoted in the message with the handle to answer it on. Answer it with [`answer_dialog`](#threadanswer_dialogaccept--prompt_textnone---str), then check the page before repeating the call that raised.
+- `browser_in_use`: From `import_cookies_for`: Surf's browser has a thread, a tab or another call open, and stopping it for the import would close them; the message says what. Nothing changed. Don't close other tasks' threads or the user's tabs to get past it: report it to the user.
 - `bridge_unavailable`: The browser bridge is not reachable. The call did not reach the browser.
 - `outcome_unknown`: The call reached the browser but its result was lost. It may have taken effect; follow the [recovery workflow](../SKILL.md#recovery).
 

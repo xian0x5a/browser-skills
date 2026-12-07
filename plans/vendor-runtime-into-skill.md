@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Ship the runtime inside the browser skill
@@ -40,6 +40,8 @@ The pin made every runtime change a two-commit ritual (54 pin commits so far): c
 
 - [x] Design agreed with the owner and a second opinion (Gemini Neon).
 - [x] Steps 1–4: packages and tests moved, config, launchers and docs updated, ADR 0015 added. Both launchers run from the checkout. Full suite: 475 passed; the remaining failures are the launcher and distribution tests written for the pin, which step 5 replaces.
+- [x] Step 5: launcher, google-search launcher and distribution tests rewritten by an independent agent (Sonnet), plus a regression test that a source edit reaches the next launch; it fails with the cache-keys block removed.
+- [x] Step 6: independent review (Gemini Neon) found no important defects; its four stale-wording nits are fixed.
 
 ## Surprises & discoveries
 
@@ -57,4 +59,8 @@ The pin made every runtime change a two-commit ritual (54 pin commits so far): c
 
 ## Outcomes & retrospective
 
-Pending.
+The browser skill now ships both runtime packages and installs them from its own `packages/`; the pin, the git requirement and both wheel overrides are gone, so a runtime change ships with the commit that makes it. Full suite: 506 passed, 169 skipped (live). Both launchers and a session create, reuse and kill cycle ran from the checkout; no live Google search was needed. The decision and its consequences live in ADR 0015.
+
+Not covered by a test: the `cache-keys` block in `surf-google-search`. The regression test exercises the mechanism through `surf-agent`; the two blocks are identical.
+
+The first grep for leftovers matched pin wording but missed "release gate" and "release pin"; review caught them. Search for the concept's synonyms, not only its name, when retiring one.

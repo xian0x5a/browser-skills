@@ -1,4 +1,4 @@
-"""Opt-in acceptance test against a copied skill and built/released dependency.
+"""Opt-in acceptance test against a copied installation of the browser skill.
 
 Set BROWSER_INSTALLED_SKILL to the installed browser skill directory; it runs
 the runtime packages that skill ships.

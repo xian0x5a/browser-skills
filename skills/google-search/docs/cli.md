@@ -41,4 +41,4 @@ from surf_agent import Thread
 Thread("<returned-thread>").focus()
 ```
 
-The browser skill launcher release gate applies independently of the installed Google Search CLI. If it is unavailable, ask the user to select the preserved window manually rather than starting a replacement search.
+If the browser skill launcher cannot run, ask the user to select the preserved window manually rather than starting a replacement search.

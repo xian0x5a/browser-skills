@@ -80,22 +80,29 @@ class ChromeLifecycleCoordinator:
             finally:
                 self._local.depth -= 1
             return
-        descriptor: int | None = None
+        descriptor = self._acquire_lock()
+        self._local.depth = 1
         try:
-            self.state_root.mkdir(parents=True, exist_ok=True)
-            descriptor = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            self._local.depth = 1
             yield
-        except OSError as exc:
-            raise SurfAgentError(f"could not acquire browser lifecycle lock: {exc}") from exc
         finally:
             self._local.depth = 0
-            if descriptor is not None:
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_UN)
-                finally:
-                    os.close(descriptor)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
+    def _acquire_lock(self) -> int:
+        with contextlib.ExitStack() as on_failure:
+            try:
+                self.state_root.mkdir(parents=True, exist_ok=True)
+                descriptor = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+                # Closed on any failure, an interrupted wait for the lock included.
+                on_failure.callback(os.close, descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            except OSError as exc:
+                raise SurfAgentError(f"could not acquire browser lifecycle lock: {exc}") from exc
+            on_failure.pop_all()
+        return descriptor
 
 
 def browser_executable_family(executable: str | None) -> str | None:

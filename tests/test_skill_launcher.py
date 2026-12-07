@@ -18,23 +18,7 @@ from surf_agent.processes import iter_process_args
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_missing_or_invalid_pin_fails_before_running_script(tmp_path):
-    skill = tmp_path / "installed skill"
-    shutil.copytree(ROOT / "skills/browser", skill, ignore=shutil.ignore_patterns(".*"))
-    (skill / "runtime-revision").write_text("not-a-commit\n")
-    env = os.environ.copy()
-    env.pop("SURF_AGENT_DEPENDENCY", None)
-    result = subprocess.run(
-        [sys.executable, str(skill / "scripts/run.py"), "-"],
-        input="print('must not run')", text=True, capture_output=True,
-        cwd=tmp_path, env=env, timeout=10,
-    )
-    assert result.returncode == 2
-    assert "invalid runtime pin" in result.stderr
-    assert "SURF_AGENT_DEPENDENCY" in result.stderr
-    assert result.stdout == ""
+BROWSER_SKILL = ROOT / "skills/browser"
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +26,7 @@ def local_wheel(tmp_path_factory):
     output = tmp_path_factory.mktemp("built wheels")
     subprocess.run(
         ["uv", "build", "--wheel", "--out-dir", str(output),
-         str(ROOT / "packages/surf-agent")],
+         str(BROWSER_SKILL / "packages/surf-agent")],
         check=True, capture_output=True, text=True, timeout=120,
     )
     return next(output.glob("*.whl"))
@@ -62,7 +46,6 @@ def test_wheel_is_importable_without_skill_or_cli(tmp_path, local_wheel):
     )
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
-    env.pop("SURF_AGENT_DEPENDENCY", None)
     result = subprocess.run(
         ["uv", "run", "--no-project", "--no-config", "--isolated",
          "--with", f"surf-agent @ {local_wheel.as_uri()}",
@@ -76,17 +59,21 @@ def test_wheel_is_importable_without_skill_or_cli(tmp_path, local_wheel):
     assert observed["commands"] == []
 
 
+def copy_skill(destination: Path) -> Path:
+    """An installed copy of the browser skill, runtime packages included."""
+    skill = destination / "installed skill"
+    shutil.copytree(BROWSER_SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    return skill
+
+
 @pytest.fixture
-def installed_skill(tmp_path, local_wheel):
-    skill = tmp_path / "installed skill"
-    shutil.copytree(ROOT / "skills/browser", skill, ignore=shutil.ignore_patterns(".*"))
+def installed_skill(tmp_path):
+    skill = copy_skill(tmp_path)
     working = tmp_path / "unrelated project"
     working.mkdir()
     # An unrelated project's invalid config must not affect the skill runtime.
     (working / "pyproject.toml").write_text("invalid TOML [")
-    env = os.environ.copy()
-    env["SURF_AGENT_DEPENDENCY"] = str(local_wheel)
-    return skill / "scripts/run.py", working, env
+    return skill / "scripts/run.py", working, os.environ.copy()
 
 
 def test_installed_skill_executes_file_with_ordinary_python_semantics(installed_skill):
@@ -136,9 +123,7 @@ def test_stdin_preserves_arguments_exits_and_errors(
 
 def test_uv_dependency_failure_does_not_execute_script(installed_skill):
     launcher, working, env = installed_skill
-    broken = working / "surf_agent-0.1.0-py3-none-any.whl"
-    broken.write_text("not a wheel")
-    env["SURF_AGENT_DEPENDENCY"] = str(broken)
+    (launcher.parents[1] / "packages/surf-agent/pyproject.toml").write_text("invalid TOML [")
     result = subprocess.run(
         [sys.executable, str(launcher), "-"],
         input="print('must not run')", text=True, capture_output=True,
@@ -472,25 +457,38 @@ def test_launcher_rejects_invalid_session_arguments():
         assert launcher.parse_arguments(arguments) is None, arguments
 
 
-def test_release_pin_requests_exact_git_revision(installed_skill):
-    launcher, working, env = installed_skill
-    revision = "0123456789abcdef0123456789abcdef01234567"
-    (launcher.parents[1] / "runtime-revision").write_text(revision)
-    env.pop("SURF_AGENT_DEPENDENCY")
-    # Stub only the external installer boundary; no remote commit is implied.
+def stub_uv(working: Path, env: dict) -> dict:
+    """Stub only the external installer boundary; it reports the arguments it receives."""
     uv = working / "uv"
-    uv.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.argv[1:])\n")
+    uv.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
     uv.chmod(0o755)
-    env["PATH"] = str(working)
+    return {**env, "PATH": str(working)}
+
+
+def test_missing_runtime_package_fails_before_running_script(installed_skill):
+    launcher, working, env = installed_skill
+    (launcher.parents[1] / "packages/surf-agent/pyproject.toml").unlink()
     result = subprocess.run(
-        [sys.executable, str(launcher), "-"], input="", text=True, capture_output=True,
+        [sys.executable, str(launcher), "-"],
+        input="print('must not run')", text=True, capture_output=True,
         cwd=working, env=env, timeout=10,
     )
+    assert result.returncode == 2
+    assert "missing its surf-agent runtime" in result.stderr
+    assert "not correctly installed" in result.stderr
+    assert result.stdout == ""
+
+
+def test_runtime_requirement_is_the_installed_copys_package_uri(installed_skill):
+    launcher, working, env = installed_skill
+    result = subprocess.run(
+        [sys.executable, str(launcher), "-"], input="", text=True, capture_output=True,
+        cwd=working, env=stub_uv(working, env), timeout=10,
+    )
     assert result.returncode == 0, result.stderr
-    assert (
-        "surf-agent @ git+https://github.com/xian0x5a/browser-skills.git@"
-        "0123456789abcdef0123456789abcdef01234567#subdirectory=packages/surf-agent"
-    ) in result.stdout
+    package = (launcher.parents[1] / "packages/surf-agent").resolve()
+    assert " " in package.as_posix()
+    assert f"surf-agent @ {package.as_uri()}" in json.loads(result.stdout)
 
 
 @pytest.mark.parametrize(
@@ -510,14 +508,9 @@ def test_release_pin_requests_exact_git_revision(installed_skill):
 )
 def test_with_packages_reach_uv_unchanged_after_the_runtime_requirement(installed_skill, arguments, extra_packages):
     launcher, working, env = installed_skill
-    # Stub only the external installer boundary and report what it receives.
-    uv = working / "uv"
-    uv.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
-    uv.chmod(0o755)
-    env["PATH"] = str(working)
     result = subprocess.run(
         [sys.executable, str(launcher), *arguments], input="", text=True, capture_output=True,
-        cwd=working, env=env, timeout=10,
+        cwd=working, env=stub_uv(working, env), timeout=10,
     )
     assert result.returncode == 0, result.stderr
     uv_arguments = json.loads(result.stdout)
@@ -571,3 +564,25 @@ def test_session_created_with_extra_package_keeps_it_importable(session_launcher
 
     killed = run_session(launcher, working, env, interpreters, "--kill-session", session_id)
     assert killed.returncode == 0, killed.stderr
+
+
+def test_source_edit_reaches_the_next_launch(installed_skill):
+    launcher, working, env = installed_skill
+    module = launcher.parents[1] / "packages/surf-agent/src/surf_agent/__init__.py"
+    original = module.read_text()
+    probe = "import surf_agent\nprint(surf_agent.SOURCE_MARKER)\n"
+
+    def launch():
+        result = subprocess.run(
+            [sys.executable, str(launcher), "-"], input=probe, text=True,
+            capture_output=True, cwd=working, env=env, timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    module.write_text(original + "\nSOURCE_MARKER = 'before'\n")
+    assert launch() == "before"
+    # A different size keeps Python's bytecode check from hiding a stale install;
+    # pyproject.toml stays untouched, so only the package's cache-keys can notice.
+    module.write_text(original + "\nSOURCE_MARKER = 'after the edit'\n")
+    assert launch() == "after the edit"

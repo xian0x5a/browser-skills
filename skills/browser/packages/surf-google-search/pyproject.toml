@@ -1,0 +1,21 @@
+[project]
+name = "surf-google-search"
+version = "0.1.0"
+description = "Structured Google Search through surf-agent"
+requires-python = ">=3.11"
+dependencies = ["surf-agent"]
+
+[project.scripts]
+surf-google-search = "surf_google_search.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# The launcher installs this directory non-editably, and uv reuses the cached build
+# until a cache key changes; by default that is pyproject.toml alone, so a source edit
+# or `git pull` would keep running the old code. Package data other than .py files
+# must be added here. A delete-only change goes unnoticed (uv keys on the newest
+# matched timestamp), which only leaves the deleted module importable.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

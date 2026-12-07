@@ -1,0 +1,26 @@
+[project]
+name = "surf-agent"
+version = "0.1.0"
+description = "Agent-scoped wrapper for generic surf browser control"
+requires-python = ">=3.11"
+dependencies = [
+    "idna>=3.10",
+    "patchright>=1.64.1,<2",
+    "platformdirs",
+    "psutil>=7.2.2",
+    "starlette>=1.10.0",
+    "tldextract>=5.3",
+    "uvicorn>=0.54.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# The launcher installs this directory non-editably, and uv reuses the cached build
+# until a cache key changes; by default that is pyproject.toml alone, so a source edit
+# or `git pull` would keep running the old code. Package data other than .py files
+# must be added here. A delete-only change goes unnoticed (uv keys on the newest
+# matched timestamp), which only leaves the deleted module importable.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

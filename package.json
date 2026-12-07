@@ -8,6 +8,12 @@
   },
   "files": [
     "README.md",
-    "skills/**"
+    "skills/**",
+    "!**/__pycache__/**",
+    "!**/*.pyc",
+    "!**/.pytest_cache/**",
+    "!**/.ruff_cache/**",
+    "!**/.venv/**",
+    "!**/*.egg-info/**"
   ]
 }

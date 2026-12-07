@@ -8,11 +8,11 @@ dev = [
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 # Shared test helpers (runtime_driver) import by module name under importlib mode.
-pythonpath = ["packages/surf-agent/tests"]
-testpaths = ["packages", "tests"]
+pythonpath = ["tests/surf-agent"]
+testpaths = ["tests"]
 
 [tool.uv.workspace]
-members = ["packages/surf-agent", "packages/surf-google-search"]
+members = ["skills/browser/packages/surf-agent", "skills/browser/packages/surf-google-search"]
 
 [tool.uv.sources]
 surf-agent = { workspace = true }

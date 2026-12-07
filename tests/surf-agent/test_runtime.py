@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import surf_agent
 import surf_agent.backends.patchright.bridge as patchright_bridge
 from runtime_driver import SyncRuntime
 from surf_agent.backends.patchright.bridge import PageSlot, PatchrightRuntime
@@ -90,7 +91,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_platformdirs_fallback_replaces_package_local_data_dir(self):
         with patch.dict("os.environ", {}, clear=True):
-            package_local = Path(__file__).resolve().parents[1] / ".surf-agent"
+            package_local = Path(surf_agent.__file__).resolve().parents[2] / ".surf-agent"
             self.assertEqual(
                 config_file(), Path(APP_DIRS.user_config_dir) / "config.json"
             )

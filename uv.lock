@@ -495,7 +495,7 @@ wheels = [
 [[package]]
 name = "surf-agent"
 version = "0.1.0"
-source = { editable = "packages/surf-agent" }
+source = { editable = "skills/browser/packages/surf-agent" }
 dependencies = [
     { name = "idna" },
     { name = "patchright" },
@@ -520,13 +520,13 @@ requires-dist = [
 [[package]]
 name = "surf-google-search"
 version = "0.1.0"
-source = { editable = "packages/surf-google-search" }
+source = { editable = "skills/browser/packages/surf-google-search" }
 dependencies = [
     { name = "surf-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "surf-agent", editable = "packages/surf-agent" }]
+requires-dist = [{ name = "surf-agent", editable = "skills/browser/packages/surf-agent" }]
 
 [[package]]
 name = "tldextract"

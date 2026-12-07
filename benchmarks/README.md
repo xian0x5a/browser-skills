@@ -112,5 +112,5 @@ uv run python benchmarks/fixture.py --help
 ```
 
 Tests cover oracle authentication, exact storage and idempotency. They do not launch a browser, and
-the session runtime's own behaviour is covered by `packages/surf-agent/tests/test_session.py` and
+the session runtime's own behaviour is covered by `tests/surf-agent/test_session.py` and
 `tests/test_skill_launcher.py`. Browser interaction and comparative scoring are runner-owned.

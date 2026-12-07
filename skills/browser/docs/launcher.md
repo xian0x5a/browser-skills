@@ -1,6 +1,6 @@
 # Launcher setup and validation
 
-Read this for dependency or release-installation failures, or deliberate local development validation. Normal invocation belongs to [Sessions](../SKILL.md#sessions), and the browser workflow to [browse, observe, decide](../SKILL.md#browse-observe-decide).
+Read this for dependency or installation failures. Normal invocation belongs to [Sessions](../SKILL.md#sessions), and the browser workflow to [browse, observe, decide](../SKILL.md#browse-observe-decide).
 
 ## Dependencies and execution
 
@@ -10,14 +10,13 @@ The launcher executes Python directly: file-relative imports, working directory,
 
 Other packages come from `--with PACKAGES` among the leading options. Each value reaches `uv run --with` unchanged, so it takes uv's syntax: repeat the option or separate packages with commas (`--with pyyaml,six`), with version specifiers or URLs as uv accepts them; `-w PACKAGES` and `--with=PACKAGES` are the same option. It applies to the call that creates an interpreter, an ordinary run or `--new-session`. A session keeps the packages it was created with, so `--with` beside `--session`, `--kill-session` or `--list-sessions` is refused.
 
-## Published runtime
+## Runtime packages
 
-`runtime-revision`, beside `SKILL.md`, selects a full 40-character Git commit for the runtime dependency. Users update the skill; the launcher installs its matching runtime. The Google Search skill's launcher reads the same pin, so both skills share one runtime revision.
+The runtime ships inside this skill under `packages/`: `surf-agent`, and `surf-google-search` for the Google Search skill, whose launcher installs both from here so the two skills always share one runtime. Users update the skill; there is no separate runtime installation to manage.
 
-The pinned requirement is what gets installed into the environment above; there is no
-separate runtime installation to manage, and a new revision builds a new environment.
+uv installs each package as a built copy, not from the directory itself, and builds it again only after its source changes. A running interpreter therefore keeps the code it started with, while the next call after a skill update builds the new source into a new environment.
 
-A missing or invalid pin is an installation defect. Stop and report it, then update or repair the installed skill. If the pinned commit cannot be fetched, report that failure.
+A missing runtime package is an installation defect. Stop and report it, then update or repair the installed skill.
 
 ## Sessions
 
@@ -47,17 +46,3 @@ Ownership comes from the kernel's own record of the socket: `/proc/net/unix` mat
 Identification also has to be unique. If two processes are bound to one socket path (an older listener whose socket file was deleted, plus a newer one), or the socket's owner cannot be established at all, nothing is signalled and the command says so: a pid chosen from an ambiguous answer could be the wrong process, and stopping the wrong interpreter is worse than leaving a wedged one for `kill -9 <pid>`.
 
 An interpreter that is busy inside a cell holds the lock that would answer the probe, so it reads as unresponsive exactly like a wedged one; the message says which two states it could be in, and `kill -CONT` keeps the bindings of either.
-
-## Local development validation
-
-Only when deliberately testing local runtime changes, supply an existing built wheel by absolute path:
-
-```bash
-export SURF_AGENT_DEPENDENCY=/absolute/path/surf_agent-0.1.0-py3-none-any.whl
-python3 "$BROWSER_SKILL/scripts/run.py" - <<'PY'
-from surf_agent import Browser
-Browser().setup()
-PY
-```
-
-This override bypasses the revision pin and installs the wheel. It accepts a wheel, not a source checkout or arbitrary dependency string. Successful local validation does not verify remote installation. Unset `SURF_AGENT_DEPENDENCY` when testing a published pin.

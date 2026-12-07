@@ -1,7 +1,7 @@
-"""Opt-in acceptance test against a copied skill and built/released dependency.
+"""Opt-in acceptance test against a copied installation of the browser skill.
 
-Set BROWSER_INSTALLED_SKILL to the installed browser skill directory and
-SURF_AGENT_DEPENDENCY to its validation wheel requirement (omit for release).
+Set BROWSER_INSTALLED_SKILL to the installed browser skill directory; it runs
+the runtime packages that skill ships.
 Requires Chrome and a graphical session; never uses a user's Surf profile.
 """
 

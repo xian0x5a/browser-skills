@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Run ordinary Python with the skill's released Surf dependency."""
+"""Run ordinary Python with the Surf runtime this skill ships."""
 
 import json
 import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-import re
 import shutil
 import sys
 
@@ -32,36 +31,26 @@ WITH_OPTIONS = ("--with", "-w")
 WORKER_COMMAND_ENV = "SURF_SESSION_WORKER_COMMAND"
 
 
-REPOSITORY = "git+https://github.com/xian0x5a/browser-skills.git"
-RUNTIME_PIN = Path(__file__).resolve().parents[1] / "runtime-revision"
+PACKAGES = Path(__file__).resolve().parents[1] / "packages"
 
 
-def dependency_requirement(
-    distribution: str = "surf-agent",
-    override_variable: str = "SURF_AGENT_DEPENDENCY",
-) -> str | None:
-    """The pinned requirement for one repository package, or its local wheel override.
+def dependency_requirement(distribution: str = "surf-agent") -> str | None:
+    """The requirement that installs one runtime package from this skill's own copy.
 
-    Other skills load this launcher to install their packages at the same pin.
+    Other skills load this launcher so that every runtime package comes from the
+    same skill revision. The install is not editable: each source version gets its
+    own uv environment, so updating the skill never changes a running interpreter.
     """
-    override = os.environ.get(override_variable)
-    if override is not None:
-        wheel = Path(override).expanduser()
-        if not wheel.is_absolute() or wheel.suffix != ".whl" or not wheel.is_file():
-            print(f"{override_variable} must be an absolute path to a built wheel.",
-                  file=sys.stderr)
-            return None
-        return f"{distribution} @ {wheel.as_uri()}"
-    revision = RUNTIME_PIN.read_text().strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+    package = PACKAGES / distribution
+    if not (package / "pyproject.toml").is_file():
         print(
-            "This browser skill has a missing or invalid runtime pin, so it is not "
-            "correctly installed; update or reinstall it. For local development, "
-            f"set {override_variable} to an absolute built-wheel path.",
+            f"This browser skill is missing its {distribution} runtime at {package}, "
+            "so it is not correctly installed; update or reinstall it.",
             file=sys.stderr,
         )
         return None
-    return f"{distribution} @ {REPOSITORY}@{revision}#subdirectory=packages/{distribution}"
+    # as_uri() percent-encodes spaces and commas, which uv's --with would otherwise split on.
+    return f"{distribution} @ {package.as_uri()}"
 
 
 def uv_python_command(requirements: list[str]) -> list[str] | None:

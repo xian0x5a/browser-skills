@@ -52,9 +52,15 @@ SNAPSHOT_BODY_TIMEOUT_MS = 3_000
 ACTION_TIMEOUT_MS = 5_000
 # Short: probes run after the action already waited ACTION_TIMEOUT_MS.
 ACTIONABILITY_PROBE_TIMEOUT_MS = 250
-# A page hides a field's text with a password input or with this CSS property.
-SECRET_FIELD_TEST = """(field) => field.type === "password" ||
-  !["", "none"].includes(getComputedStyle(field).getPropertyValue("-webkit-text-security"))"""
+# The autofill names of a one-time code and of a card's number and security code (issue #91).
+# Not current-password: a password the user chose to reveal reads as a text field (issue #46).
+SECRET_AUTOCOMPLETE_TOKENS = ["one-time-code", "cc-number", "cc-csc"]
+# A page hides a field's text with a password input or with this CSS property, and marks
+# other secrets only by their autofill name, one token of the autocomplete attribute.
+SECRET_FIELD_TEST = f"""(field) => field.type === "password" ||
+  !["", "none"].includes(getComputedStyle(field).getPropertyValue("-webkit-text-security")) ||
+  (field.getAttribute("autocomplete") || "").toLowerCase().split(/\\s+/)
+    .some((token) => {json.dumps(SECRET_AUTOCOMPLETE_TOKENS)}.includes(token))"""
 FRAME_HAS_SECRET_FIELD_SCRIPT = f"""() => {{
   const isSecret = {SECRET_FIELD_TEST};
   const visit = (root) => [...root.querySelectorAll("*")].some((element) =>

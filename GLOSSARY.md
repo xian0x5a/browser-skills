@@ -17,5 +17,9 @@ A thread for a popup that a thread's page opened, directly or through its own po
 _Avoid_: child thread, subthread
 
 **Page event**:
-Something a thread's page did that the agent did not see happen: a popup it opened, a dialog Surf answered, or a page load that ended on an HTTP error. Reported as a line with the thread's next action.
+Something a thread's page did that the agent did not see happen: a popup it opened, an alert Surf dismissed, a **Question** answered outside Surf, or a page load that ended on an HTTP error. Reported as a line with the thread's next action.
 _Avoid_: effect, notification, change
+
+**Question**:
+A `confirm()` or `prompt()` dialog a **Thread**'s page opens, which Surf keeps open for the agent to answer.
+_Avoid_: modal, pending dialog

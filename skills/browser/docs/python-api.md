@@ -12,13 +12,14 @@ Targets: with Patchright, `target` is `@<ref>` for a ref the latest snapshot pri
 
 Except `emit()` and the page event lines of action output, methods return values without printing. Use explicit `print()` for values worth reporting; avoid exposing secrets from evaluation, snapshots, or cookie data.
 
-Action output, the return value of `open`, `click`, `click_at`, `fill`, `upload`, `type_text`, `press`, `scroll`, `wait`, `sleep` and `back`, is one status line such as `clicked`, then a page event line for each thing the page did that the script would not otherwise see:
+Action output, the return value of `open`, `click`, `click_at`, `fill`, `upload`, `type_text`, `press`, `scroll`, `wait`, `sleep`, `back` and `answer_dialog`, is one status line such as `clicked`, then a page event line for each thing the page did that the script would not otherwise see:
 
 - `opened popup Thread("<name>/<n>"): <url>`: the thread's page, or one of its popups, opened a popup.
-- `dialog <type> "<message>": dismissed` or `: accepted`: Surf answered an `alert`, `confirm`, `prompt` or `beforeunload` dialog; a dismissed `confirm` or `prompt` adds how to accept it. See [`accept_dialogs`](#threadaccept_dialogsprompt_textnone---contextmanagernone).
+- `dialog <type> "<message>": dismissed` or `: accepted`: Surf answered the dialog itself: it dismisses an `alert`, and a `confirm` or `prompt` a popup asks before it becomes a popup thread, and accepts `beforeunload` so the page can be left.
+- `dialog <type> "<message>": answered in the window, or its page closed`: a question Surf held for [`answer_dialog`](#threadanswer_dialogaccept--prompt_textnone---str) closed without it, as when a person answered it.
 - `navigated to <url>: HTTP <status>`: the page loaded a document with status 400 or above, such as a login wall (401), a block (403), a missing page (404) or a rate limit (429).
 
-Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: a dismissed confirm or an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest. An error page a new popup loads first is not reported.
+Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest. An error page a new popup loads first is not reported.
 
 ### `Thread(name='default')`
 
@@ -74,15 +75,9 @@ Pauses for a fixed nonnegative number of milliseconds. Prefer `wait()` on a page
 
 Navigation output; resets the emission baseline.
 
-### `thread.accept_dialogs(prompt_text=None) -> ContextManager[None]`
+### `thread.answer_dialog(accept, *, prompt_text=None) -> str`
 
-Surf dismisses every dialog a page opens, so a `confirm()` before a delete or a send cancels it, except `beforeunload`, which it accepts so the page can be left. Inside `with thread.accept_dialogs():`, Surf accepts the dialogs this thread's page opens while one of this handle's page calls runs: actions, `wait()`, `sleep()`, and reads such as `text()` and `evaluate()`. A prompt gets `prompt_text`, or its own default value when `None`. A dialog that opens between those calls, during `popups()` or `is_open()`, or on another thread's page, is still dismissed. Nothing outlives the calls made in the block, even when the script dies inside it, and the block covers only the Python thread that entered it.
-
-```python
-thread.click("@e7")  # prints: Thread("shop"): dialog confirm "Delete this order?": dismissed; ...
-with thread.accept_dialogs():
-    thread.click("@e7")
-```
+Answers the `confirm()` or `prompt()` this thread's page asked, which its `dialog_open` error quoted: `accept=True` is OK, `accept=False` is Cancel, and an accepted prompt gets `prompt_text`, or its own default value when `None`. Until then, every call of the thread and of its popup threads raises `dialog_open` without running, except `close()`, `focus()`, `is_open()` and `popups()`: a popup and its opener can freeze together, so a question in either blocks both, and the message names the handle that asked, such as `Thread("shop/1")`, to answer on. The call the question interrupted stopped there and may have run in part, since the page carries on from the question with your answer: check the page before repeating it. `answer_dialog` returns once the page has run the code your answer resumed and loaded the page that code navigated to (or, for a question asked while the page loaded, the rest of that page), with the output `answered <type> "<message>": accepted` (`accepted with "<text>"` for a prompt) or `: dismissed`, then the page event lines of what followed; a page that asks again makes it raise `dialog_open` for the new question. What starts later, such as a navigation after a network request, or a popup the page opened just before asking, shows up with the thread's next call. With no question on this thread, it raises; a person who answered in the window first is reported by the thread's next action. A script that expects a confirm catches the `SurfAgentError` whose `code` is `ErrorCode.DIALOG_OPEN` and answers in the same cell.
 
 ### `thread.text(target=None) -> str`
 
@@ -240,6 +235,7 @@ Closes remembered pages whose thread names match the glob, with the popups and t
 - `wait_timeout`: A `wait()` condition never held; the message shows what the page showed.
 - `page_closed`: The page closed during the call. Inspect with `is_open()` before reopening. A popup thread never reopens; the message names its thread's pages still open.
 - `page_zoomed`: From `screenshot()`: the page's browser zoom is not 100%, so the image would show the wrong area. Surf clears saved zoom when it starts Chrome, so someone changed zoom during the session: for this site, or Chrome's default in Settings. Ask them to press Ctrl+0 (Cmd+0 on macOS) in the window, or set Settings > Appearance > Page zoom to 100% if that does not help. Otherwise call `browser.stop_bridge()`, which closes every thread, and reopen the page.
+- `dialog_open`: A `confirm` or `prompt` waits for an answer, quoted in the message with the handle to answer it on. Answer it with [`answer_dialog`](#threadanswer_dialogaccept--prompt_textnone---str), then check the page before repeating the call that raised.
 - `bridge_unavailable`: The browser bridge is not reachable. The call did not reach the browser.
 - `outcome_unknown`: The call reached the browser but its result was lost. It may have taken effect; follow the [recovery workflow](../SKILL.md#recovery).
 

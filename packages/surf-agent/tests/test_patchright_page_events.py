@@ -1,4 +1,9 @@
-"""Live contract: dialogs and error pages an action caused are answered and reported (issue #90).
+"""Live contract: what a page did during an action is reported (issue #90), and a question it asks is held (issue #97).
+
+An alert or beforeunload is answered by Surf and reported, as an error page is. A confirm or
+prompt on a page a thread holds stays open: the call that met it raises `dialog_open`, every
+call of the thread's family fails fast until `answer-dialog` answers it, and the page then
+continues from the question.
 
 Local pages only; never loads a remote site.
 """
@@ -7,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
@@ -22,33 +28,85 @@ pytestmark = pytest.mark.skipif(
 )
 
 HUNG_AFTER_S = 90.0
+# Far under ACTION_TIMEOUT_MS (5 s): a held question must interrupt the call, not wait out its timeout.
+PROMPTLY_S = 2.0
+SLOW_BODY_DELAY_S = 0.15
+# Long enough for an abandoned open to reopen its window, as it did before the fix.
+ABANDONED_CALL_GRACE_MS = 1500
+MUTATE_THEN_CONFIRM = (
+    "() => { document.body.dataset.count = String(Number(document.body.dataset.count || 0) + 1); "
+    "return confirm('Mutate?') }"
+)
 DIALOG_FLOOD_SIZE = 25
 REPORTED_PER_PAGE = 20
 
 PAGES = {
     "/dialogs.html": """<title>Dialogs</title>
-<button id="confirm" onclick="document.body.dataset.seen = JSON.stringify(confirm('Delete it?'))">confirm</button>
+<button id="confirm" onclick="fetch('/log?asked'); const r = confirm('Delete it?'); fetch('/log?resolved'); document.body.dataset.seen = JSON.stringify(r)">confirm</button>
 <button id="prompt" onclick="document.body.dataset.seen = JSON.stringify(prompt('Your name?', 'Ada'))">prompt</button>
+<button id="chain" onclick="if (confirm('First?')) document.body.dataset.seen = JSON.stringify(confirm('Second?'))">chain</button>
+<button id="leave" onclick="if (confirm('Leave?')) location = '/missing.html'">leave</button>
+<button id="popup-ask" onclick="window.open('/asking.html', 'asking', 'popup,width=400,height=400')">popup ask</button>
 <button id="later" onclick="setTimeout(() => alert('too late'), 300)">later</button>
 <button id="flood" onclick="for (let i = 0; i < %(flood)d; i++) alert('n' + i)">flood</button>
-<button id="overwrite" onclick="setTimeout(() => { if (confirm('Overwrite?')) document.title = 'Saved' }, 200)">overwrite</button>
 <button id="silent" onclick="alert('')">silent</button>
 <button id="alerting" onclick="window.open('/alerting.html', 'w', 'popup,width=400,height=400')">alerting</button>
 <button id="signin" onclick="window.open('/login.html', 'login', 'popup,width=400,height=400')">sign in</button>
 <button id="alert-soon" onclick="setTimeout(() => alert('Soon'), 200)">alert soon</button>
 <button id="confirm-soon" onclick="setTimeout(() => { document.body.dataset.seen = JSON.stringify(confirm('Later?')) }, 200)">confirm soon</button>
+<button id="navigate" onclick="if (confirm('Navigate?')) location.href = '/slow'">navigate</button>
+<button id="popup-finish" onclick="window.open('/finishing.html', 'finishing', 'popup,width=400,height=400')">popup finish</button>
 <a id="missing" href="/missing.html">missing</a>
 <a id="fine" href="/plain.html">fine</a>""" % {"flood": DIALOG_FLOOD_SIZE},
     "/login.html": """<title>Login</title>
 <button id="expire" onclick="alert('Expired'); window.close()">expire</button>
 <button id="expire-soon" onclick="setTimeout(() => { alert('Expired'); window.close() }, 50)">expire soon</button>""",
+    "/asking.html": """<title>Asking</title>
+<button id="ask" onclick="document.body.dataset.seen = JSON.stringify(confirm('Popup asks?'))">ask</button>""",
     "/alerting.html": "<title>Alerting</title><script>alert('Session expired')</script>",
+    "/onload-confirm.html": "<title>OnLoad</title><script>confirm('Load?')</script>",
+    "/finishing.html": """<title>Finishing</title>
+<button id="finish" onclick="if (confirm('Finish?')) { alert('Token expired!'); window.close() }">finish</button>""",
     "/plain.html": "<title>Plain</title>plain",
+    "/loading.html": "<title>Loading</title><script>confirm('Continue load?')</script><script src=\"/slow-app.js\"></script>",
+    "/form.html": """<title>Form</title>
+<form action="/arrive" onsubmit="return confirm('Send?')"><button id="send">send</button></form>""",
+    # Records every pageshow so a test can tell a BFCache restore (persisted) from a fresh load.
+    "/from.html": """<title>From</title><a id="next" href="/back.html">next</a>
+<script>
+addEventListener('pageshow', e => {
+  const shows = JSON.parse(document.body.dataset.shows || '[]'); shows.push(e.persisted)
+  document.body.dataset.shows = JSON.stringify(shows)
+})
+</script>""",
+    "/back.html": """<title>Back</title>
+<button id="back" onclick="if (confirm('Back?')) history.back()">back</button>""",
 }
+
+# What the pages told the server, in order: proof of how far a page got.
+REQUEST_LOG: list[str] = []
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/log?"):
+            REQUEST_LOG.append(self.path.removeprefix("/log?"))
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/slow":
+            self.send_slow_page(b"<title>Slow</title><script>alert('Alert!'); confirm('Step 2?')</script>")
+            return
+        if self.path == "/slow-app.js":
+            time.sleep(SLOW_BODY_DELAY_S)
+            self.send_bytes(b"alert('App initialized')", "text/javascript")
+            return
+        if self.path == "/csp.html":
+            self.send_csp_page()
+            return
+        if self.path.startswith("/arrive"):
+            self.send_slow_page(b"<title>Arrived</title><script>alert('Arrived')</script>")
+            return
         template = PAGES.get(self.path.split("?")[0])
         if template is None:
             self.send_error(404)
@@ -60,12 +118,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_bytes(self, body: bytes, content_type: str):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_csp_page(self):
+        # Chrome never caches a non-200 page in the back/forward cache (no-store alone no longer
+        # keeps it out), so `back` reloads it; two chunks keep it loading when it commits.
+        self.send_response(203)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'nonce-ok'")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b"<title>Csp</title>first")
+        self.wfile.flush()
+        time.sleep(SLOW_BODY_DELAY_S)
+        self.wfile.write(b" second")
+        self.close_connection = True
+
+    def send_slow_page(self, body: bytes):
+        # Headers first, the body later: the answer must wait for domcontentloaded, not for the response head.
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        time.sleep(SLOW_BODY_DELAY_S)
+        self.wfile.write(body)
+        self.close_connection = True
+
     def log_message(self, *_args):
         pass
 
 
 @pytest.fixture
 def site():
+    REQUEST_LOG.clear()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     worker = Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -90,42 +182,16 @@ def page_saw(runtime):
     return json.loads(json.loads(runtime.call("eval", {"thread": "app", "code": "() => document.body.dataset.seen"})))
 
 
-def test_confirm_is_dismissed_by_default_and_reported(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "dismissed confirm"):
-        open_dialogs_page(runtime, site)
-        output = click(runtime, "#confirm")
-        assert 'dialog confirm "Delete it?": dismissed' in output
-        assert page_saw(runtime) is False
+def ask_confirm(runtime, selector: str = "#confirm", *, thread: str = "app") -> BridgeCodedError:
+    """Click a button whose handler asks a question, and return the dialog_open error it raises."""
+    with pytest.raises(BridgeCodedError) as asked:
+        runtime.call("click", {"thread": thread, "uid": selector})
+    assert asked.value.code == ErrorCode.DIALOG_OPEN, str(asked.value)
+    return asked.value
 
 
-@pytest.mark.parametrize(
-    ("selector", "flags", "expected_line", "expected_seen"),
-    [
-        ("#confirm", {}, 'dialog confirm "Delete it?": accepted', True),
-        ("#prompt", {"prompt_text": "Grace"}, 'dialog prompt "Your name?": accepted', "Grace"),
-        ("#prompt", {}, 'dialog prompt "Your name?": accepted', "Ada"),
-    ],
-    ids=["confirm", "prompt-with-text", "prompt-default-value"],
-)
-def test_accept_dialogs_answers_with_acceptance(launch, site, selector, flags, expected_line, expected_seen):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "accepted dialog"):
-        open_dialogs_page(runtime, site)
-        output = click(runtime, selector, accept_dialogs=True, **flags)
-        assert expected_line in output
-        assert page_saw(runtime) == expected_seen
-
-
-def test_acceptance_does_not_outlive_its_call(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "acceptance scope"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#confirm", accept_dialogs=True)
-        assert page_saw(runtime) is True
-        output = click(runtime, "#confirm")
-        assert "dismissed" in output
-        assert page_saw(runtime) is False
+def answer(runtime, accept: bool, prompt_text: str | None = None, *, thread: str = "app") -> str:
+    return runtime.call("answer-dialog", {"thread": thread, "accept": accept, "prompt_text": prompt_text})
 
 
 def test_clicking_a_link_to_a_missing_page_reports_http_404(launch, site):  # noqa: F811
@@ -172,18 +238,6 @@ def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):  
         lines = output.strip().splitlines()
         assert sum(line.startswith("dialog alert") for line in lines) == REPORTED_PER_PAGE
         assert lines[-1] == f"{DIALOG_FLOOD_SIZE - REPORTED_PER_PAGE} more page events not shown"
-
-
-def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "failed wait"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#overwrite")
-        with pytest.raises(BridgeCodedError) as failure:
-            runtime.call("wait-for", {"thread": "app", "text": "Saved", "timeoutMs": 1500})
-        assert failure.value.code == ErrorCode.WAIT_TIMEOUT
-        assert "Overwrite?" not in str(failure.value)
-        assert 'dialog confirm "Overwrite?": dismissed' in page_events_of(failure.value)
 
 
 def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site):  # noqa: F811
@@ -242,19 +296,6 @@ def test_a_closed_threads_lines_do_not_reach_a_new_thread_of_the_same_name(launc
         assert "dialog" not in output
 
 
-def test_a_dialog_opening_during_a_non_action_call_is_accepted_when_that_call_asks(launch, site):  # noqa: F811
-    runtime = launch()
-    with fails_if_still_running_after(HUNG_AFTER_S, "accept during a non-action call"):
-        open_dialogs_page(runtime, site)
-        click(runtime, "#confirm-soon")
-        # eval is not an action; its promise keeps the call open while the timer fires.
-        runtime.call(
-            "eval",
-            {"thread": "app", "accept_dialogs": True, "code": "() => new Promise(done => setTimeout(done, 800))"},
-        )
-        assert page_saw(runtime) is True
-
-
 def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site):  # noqa: F811
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup alerting on load"):
@@ -262,3 +303,278 @@ def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site
         click(runtime, "#alerting")
         output = runtime.call("scroll", {"thread": "app/1", "direction": "down"})
         assert 'dialog alert "Session expired": dismissed' in output
+
+
+def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "failed wait"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#alert-soon")
+        with pytest.raises(BridgeCodedError) as failure:
+            runtime.call("wait-for", {"thread": "app", "text": "Never shown", "timeoutMs": 1500})
+        assert failure.value.code == ErrorCode.WAIT_TIMEOUT
+        assert "Soon" not in str(failure.value)
+        assert 'dialog alert "Soon": dismissed' in page_events_of(failure.value)
+
+
+def test_a_click_on_a_confirm_raises_dialog_open_promptly_and_the_page_stays_unresolved(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "held confirm"):
+        open_dialogs_page(runtime, site)
+        started = time.monotonic()
+        asked = ask_confirm(runtime)
+        assert time.monotonic() - started < PROMPTLY_S
+        assert 'confirm "Delete it?"' in str(asked)
+        assert str(asked).endswith("This call stopped at the question, and part of it may have run: after answering, check the page before repeating it.")
+        assert not any(entry.startswith("resolved") for entry in REQUEST_LOG)
+
+
+def test_a_prompt_is_quoted_with_its_default_value(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "held prompt"):
+        open_dialogs_page(runtime, site)
+        assert 'prompt "Your name?" (default "Ada")' in str(ask_confirm(runtime, "#prompt"))
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("eval", {"code": "() => 1"}),
+        ("snapshot", {}),
+        ("click", {"uid": "#fine"}),
+    ],
+    ids=["eval", "snapshot", "click"],
+)
+def test_while_a_question_is_held_other_calls_fail_without_running(launch, site, command, args):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "calls while held"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime)
+        started = time.monotonic()
+        with pytest.raises(BridgeCodedError) as blocked:
+            runtime.call(command, {"thread": "app", **args})
+        assert blocked.value.code == ErrorCode.DIALOG_OPEN
+        assert str(blocked.value).endswith("This call did not run: repeat it after answering.")
+        assert time.monotonic() - started < PROMPTLY_S
+
+
+@pytest.mark.parametrize(
+    ("selector", "accept", "prompt_text", "status", "page_saw_value"),
+    [
+        ("#confirm", True, None, 'answered confirm "Delete it?": accepted', True),
+        ("#confirm", False, None, 'answered confirm "Delete it?": dismissed', False),
+        ("#prompt", True, None, 'answered prompt "Your name?": accepted with "Ada"', "Ada"),
+        ("#prompt", True, "Grace", 'answered prompt "Your name?": accepted with "Grace"', "Grace"),
+        ("#prompt", False, None, 'answered prompt "Your name?": dismissed', None),
+    ],
+    ids=["confirm-accept", "confirm-dismiss", "prompt-default", "prompt-text", "prompt-dismiss"],
+)
+def test_the_answer_reaches_the_page(launch, site, selector, accept, prompt_text, status, page_saw_value):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answered question"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime, selector)
+        output = answer(runtime, accept, prompt_text)
+        assert output.splitlines()[0] == status
+        assert page_saw(runtime) == page_saw_value
+
+
+def test_a_chained_question_makes_answer_dialog_raise_dialog_open_again(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "chained confirm"):
+        open_dialogs_page(runtime, site)
+        assert 'confirm "First?"' in str(ask_confirm(runtime, "#chain"))
+        with pytest.raises(BridgeCodedError) as chained:
+            answer(runtime, True)
+        assert chained.value.code == ErrorCode.DIALOG_OPEN
+        assert 'confirm "Second?"' in str(chained.value)
+        answer(runtime, True)
+        assert page_saw(runtime) is True
+
+
+def test_a_navigation_after_the_answer_is_reported_in_its_output(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then navigate"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime, "#leave")
+        output = answer(runtime, True)
+        assert f"navigated to {site}/missing.html: HTTP 404" in output
+
+
+def test_an_answer_that_submits_a_form_waits_for_the_destination_page(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then form submit"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/form.html"})
+        ask_confirm(runtime, "#send")
+        output = answer(runtime, True)
+        assert 'dialog alert "Arrived": dismissed' in output
+        assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/arrive?"
+
+
+def test_an_answer_to_a_question_asked_while_loading_waits_for_the_page_to_finish_loading(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer mid-load"):
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("open", {"thread": "app", "url": f"{site}/loading.html"})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        assert 'dialog alert "App initialized": dismissed' in answer(runtime, True)
+
+
+def test_back_to_a_still_loading_page_that_forbids_eval_returns_without_error(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "back to csp page"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/csp.html"})
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        runtime.call("back", {"thread": "app"})
+        assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/csp.html"
+
+
+def test_an_answer_that_goes_back_to_a_page_restored_from_the_back_forward_cache_returns_promptly(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then bfcache restore"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/from.html"})
+        click(runtime, "#next")
+        ask_confirm(runtime, "#back")
+        started = time.monotonic()
+        answer(runtime, True)
+        assert time.monotonic() - started < PROMPTLY_S
+        assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/from.html"
+        shows = json.loads(runtime.call("eval", {"thread": "app", "code": "() => document.body.dataset.shows"}))
+        # [false, true]: the first load, then a restore from the cache; a fresh reload would end in false.
+        assert json.loads(shows)[-1] is True
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [("sleep", {"milliseconds": 1500}), ("wait-for", {"text": "Never shown", "timeoutMs": 3000})],
+    ids=["sleep", "wait-for"],
+)
+def test_a_question_a_timer_opens_after_the_action_interrupts_the_next_call(launch, site, command, args):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "timer question"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#confirm-soon")
+        started = time.monotonic()
+        with pytest.raises(BridgeCodedError) as interrupted:
+            runtime.call(command, {"thread": "app", **args})
+        assert interrupted.value.code == ErrorCode.DIALOG_OPEN
+        assert 'confirm "Later?"' in str(interrupted.value)
+        assert str(interrupted.value).endswith("This call stopped at the question, and part of it may have run: after answering, check the page before repeating it.")
+        assert time.monotonic() - started < PROMPTLY_S + 1.0
+        answer(runtime, True)
+        assert page_saw(runtime) is True
+
+
+def test_a_popups_question_blocks_its_opener_and_only_the_popups_own_thread_can_answer_it(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup question"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#popup-ask")
+        assert 'confirm "Popup asks?"' in str(ask_confirm(runtime, "#ask", thread="app/1"))
+        with pytest.raises(BridgeCodedError) as blocked:
+            runtime.call("eval", {"thread": "app", "code": "() => 1"})
+        assert blocked.value.code == ErrorCode.DIALOG_OPEN
+        assert 'Thread("app/1").answer_dialog(' in str(blocked.value)
+        with pytest.raises(RuntimeError) as not_asking:
+            answer(runtime, True, thread="app")
+        assert not isinstance(not_asking.value, BridgeCodedError)
+        assert 'Thread("app/1").answer_dialog(' in str(not_asking.value)
+        assert answer(runtime, True, thread="app/1").splitlines()[0] == 'answered confirm "Popup asks?": accepted'
+        assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
+
+
+def test_closing_a_thread_releases_its_question(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "close with held question"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime)
+        runtime.call("close", {"thread": "app"})
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        with pytest.raises(RuntimeError) as nothing_to_answer:
+            answer(runtime, True)
+        assert not isinstance(nothing_to_answer.value, BridgeCodedError)
+
+
+def test_rename_thread_moves_a_held_question_to_the_new_name(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "rename with held question"):
+        runtime.call("open", {"thread": "a", "url": f"{site}/dialogs.html"})
+        ask_confirm(runtime, thread="a")
+        runtime.call("rename-thread", {"thread": "a", "destination_thread": "b"})
+        with pytest.raises(BridgeCodedError) as blocked:
+            runtime.call("eval", {"thread": "b", "code": "() => 1"})
+        assert blocked.value.code == ErrorCode.DIALOG_OPEN
+        assert answer(runtime, True, thread="b").splitlines()[0] == 'answered confirm "Delete it?": accepted'
+
+
+def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_after_close(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "abandoned open"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("open", {"thread": "app", "url": f"{site}/onload-confirm.html"})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        runtime.call("close", {"thread": "app"})
+        # Another thread's call runs the bridge's loop; the test driver runs it only during calls.
+        runtime.call("sleep", {"thread": "other", "milliseconds": ABANDONED_CALL_GRACE_MS})
+        assert json.loads(runtime.call("state", {"thread": "app"}))["open"] is False
+
+
+def test_an_answer_that_navigates_to_a_slow_page_owns_that_pages_events_and_question(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "answer then slow page"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime, "#navigate")
+        with pytest.raises(BridgeCodedError) as chained:
+            answer(runtime, True)
+        assert chained.value.code == ErrorCode.DIALOG_OPEN
+        assert 'confirm "Step 2?"' in str(chained.value)
+        assert 'dialog alert "Alert!": dismissed' in page_events_of(chained.value)
+
+
+def test_answering_a_popup_that_closes_itself_reports_its_page_events_and_leaves_the_opener_working(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup answer events"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#popup-finish")
+        assert 'confirm "Finish?"' in str(ask_confirm(runtime, "#finish", thread="app/1"))
+        output = answer(runtime, True, thread="app/1")
+        assert output.splitlines()[0] == 'answered confirm "Finish?": accepted'
+        assert 'dialog alert "Token expired!": dismissed' in output
+        assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [("answer-dialog", {"accept": True}), ("snapshot", {})],
+    ids=["answer-dialog", "snapshot"],
+)
+def test_a_closed_popup_thread_raises_page_closed_while_its_opener_holds_a_question(launch, site, command, args):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "closed popup in a blocked family"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#signin")
+        try:
+            runtime.call("click", {"thread": "app/1", "uid": "#expire"})
+        except BridgeCodedError as failure:
+            assert failure.code == ErrorCode.PAGE_CLOSED
+        ask_confirm(runtime)
+        with pytest.raises(BridgeCodedError) as closed:
+            runtime.call(command, {"thread": "app/1", **args})
+        assert closed.value.code == ErrorCode.PAGE_CLOSED
+
+
+def test_an_eval_whose_code_asks_says_to_check_the_page_and_ran_once_after_the_answer(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "eval that asks"):
+        runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        with pytest.raises(BridgeCodedError) as asked:
+            runtime.call("eval", {"thread": "app", "code": MUTATE_THEN_CONFIRM})
+        assert asked.value.code == ErrorCode.DIALOG_OPEN
+        assert 'confirm "Mutate?"' in str(asked.value)
+        assert "check the page before repeating it" in str(asked.value)
+        answer(runtime, True)
+        count = runtime.call("eval", {"thread": "app", "code": "() => document.body.dataset.count"})
+        assert json.loads(count) == "1"
+
+

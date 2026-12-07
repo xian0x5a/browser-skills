@@ -4,12 +4,11 @@ import contextlib
 import json
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Iterator, Sequence
+from typing import Any, Callable, ContextManager, Sequence
 
 from ..constants import CHROME_NEW_WINDOW_TIMEOUT_S, DEFAULT_WAIT_TIMEOUT_MS
 from ..errors import BridgeToolError, BridgeUnavailable, ErrorCode, SurfAgentError
@@ -232,10 +231,6 @@ class LocalBridgeBackend:
         self.agent = agent
         self._client = client
         self.welcome_url = welcome_url
-        # Sent with every call while an accepting_dialogs() block runs. Per call, so no
-        # bridge-held state outlives a script that dies inside the block; per Python
-        # thread, so two threads sharing a handle cannot end or leak each other's block.
-        self._dialog_args = _PerThreadArgs()
 
     @property
     def client(self) -> LocalBridgeClient:
@@ -357,6 +352,9 @@ class LocalBridgeBackend:
     def back(self) -> str:
         return self._call("back")
 
+    def answer_dialog(self, accept: bool, prompt_text: str | None) -> str:
+        return self._call("answer-dialog", {"accept": accept, "prompt_text": prompt_text})
+
     def screenshot(self, options: ScreenshotOptions) -> str:
         return self._call("screenshot", {"path": options.path, "fullPage": options.full_page})
 
@@ -386,22 +384,8 @@ class LocalBridgeBackend:
     def _call(self, name: str, payload: dict[str, Any] | None = None) -> str:
         return self.client.call_tool(name, self._thread_args(payload))
 
-    @contextlib.contextmanager
-    def accepting_dialogs(self, prompt_text: str | None) -> Iterator[None]:
-        previous = self._dialog_args.args
-        self._dialog_args.args = {"accept_dialogs": True, "prompt_text": prompt_text}
-        try:
-            yield
-        finally:
-            self._dialog_args.args = previous
-
     def _thread_args(self, payload: dict[str, Any] | None) -> dict[str, Any]:
-        return {"thread": self.agent.thread, **self._dialog_args.args, **(payload or {})}
-
-
-class _PerThreadArgs(threading.local):
-    def __init__(self) -> None:
-        self.args: dict[str, Any] = {}
+        return {"thread": self.agent.thread, **(payload or {})}
 
 
 

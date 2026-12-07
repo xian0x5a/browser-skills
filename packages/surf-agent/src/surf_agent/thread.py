@@ -5,8 +5,7 @@ from __future__ import annotations
 import math
 import os
 import sys
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from itertools import count
 from pathlib import Path
 from typing import Any, TextIO
@@ -135,26 +134,26 @@ class Thread:
         _baselines.pop(self.name, None)
         return self._reported(lambda: self._agent.browser_backend.back())
 
-    @contextmanager
-    def accept_dialogs(self, prompt_text: str | None = None) -> Iterator[None]:
-        """Accept, instead of dismiss, the dialogs this thread's page opens during calls made inside the block.
+    def answer_dialog(self, accept: bool, *, prompt_text: str | None = None) -> str:
+        """Answer the confirm or prompt this thread's page waits on, as named by its ``dialog_open`` error.
 
-        A ``prompt()`` gets ``prompt_text``, or its own default value when None. A dialog
-        that opens while no call of this handle runs is still dismissed.
+        The page continues from the question with this answer. An accepted prompt gets
+        ``prompt_text``, or its own default value when None.
         """
+        if not isinstance(accept, bool):
+            raise TypeError("answer_dialog accept must be a bool")
         if prompt_text is not None and not isinstance(prompt_text, str):
-            raise TypeError("accept_dialogs prompt_text must be a string")
-        with self._agent.browser_backend.accepting_dialogs(prompt_text):
-            yield
+            raise TypeError("answer_dialog prompt_text must be a string")
+        return self._reported(lambda: self._agent.browser_backend.answer_dialog(accept, prompt_text))
 
     def _reported(self, action: Callable[[], str]) -> str:
         """Run an action, print what its page did, and return the action's output.
 
         Action output is one status line, then a line for each thing the page did that the
-        agent would otherwise not see: a popup it opened, a dialog Surf answered, an error
+        agent would otherwise not see: a popup it opened, an alert Surf dismissed, an error
         page it loaded. A failed action carries those lines beside its error. Printed, not
-        only returned, because scripts rarely print action output, and a dismissed confirm
-        means the action did not do what it was for.
+        only returned, because scripts rarely print action output, and an error page means
+        the action did not do what it was for.
         """
         try:
             output = action()

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from contextlib import AbstractContextManager
 from typing import Any, Protocol
 
 
@@ -63,7 +62,7 @@ class BrowserBackend(Protocol):
 
     def back(self) -> str: ...
 
-    def accepting_dialogs(self, prompt_text: str | None) -> AbstractContextManager[None]: ...
+    def answer_dialog(self, accept: bool, prompt_text: str | None) -> str: ...
 
     def screenshot(self, options: ScreenshotOptions) -> str: ...
 

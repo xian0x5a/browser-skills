@@ -4,9 +4,7 @@ import contextlib
 import fcntl
 import os
 import shlex
-import sys
 import threading
-import time
 from pathlib import Path
 from typing import Callable, Iterator, Protocol, Sequence
 
@@ -19,7 +17,7 @@ class CookieImportRunner(Protocol):
 
 
 class ChromeLifecycleCoordinator:
-    """Coordinates import, destination launches, and idle stopping under one lock."""
+    """Coordinates cookie import and destination launches under one lock."""
 
     def __init__(
         self,
@@ -28,15 +26,11 @@ class ChromeLifecycleCoordinator:
         state_root: Path,
         importer: CookieImportRunner | None = None,
         process_inspector: Callable[[Path], bool] | None = None,
-        sleeper: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.destination_root = destination_root
         self.state_root = state_root
         self.importer = importer
         self.process_inspector = process_inspector or (lambda _path: False)
-        self.sleeper = sleeper
-        self.clock = clock
         self._local = threading.local()
 
     @property
@@ -75,32 +69,6 @@ class ChromeLifecycleCoordinator:
         if self.process_inspector(self.destination_root):
             raise SurfAgentError("destination Surf browser profile is active; cannot refresh cookies before startup")
         return self.importer.run(force=force)
-
-    def stop_if_idle(self, *, page_inventory: Callable[[], Sequence[object] | None], stop: Callable[[], object]) -> bool:
-        """Stop only after two successful, zero user-visible-page inventories."""
-        with self.locked():
-            first = page_inventory()
-            if first is None:
-                self._warn_unknown_inventory()
-                return False
-            if first:
-                return False
-            self.sleeper(2.0)
-            second = page_inventory()
-            if second is None:
-                self._warn_unknown_inventory()
-                return False
-            if second:
-                return False
-            try:
-                stop()
-            except Exception as exc:
-                print(f"surf-agent: warning: could not stop idle browser bridge: {exc}", file=sys.stderr)
-                return False
-            return True
-
-    def _warn_unknown_inventory(self) -> None:
-        print("surf-agent: warning: could not verify whether user-visible browser pages remain; leaving bridge running", file=sys.stderr)
 
     @contextlib.contextmanager
     def locked(self) -> Iterator[None]:

@@ -60,19 +60,6 @@ def test_generic_process_discovery_matches_resolved_user_data_dir() -> None:
     assert find_active_chrome_roots(profile, process_args=lambda: processes) == [10]
 
 
-def test_idle_shutdown_rechecks_once_after_grace_and_warns_on_failure(tmp_path: Path) -> None:
-    checks = iter([[], []])
-    sleeps: list[float] = []
-    stopped: list[bool] = []
-    coordinator = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state", sleeper=sleeps.append)
-    assert coordinator.stop_if_idle(page_inventory=lambda: next(checks), stop=lambda: stopped.append(True)) is True
-    assert sleeps == [2.0]
-    assert stopped == [True]
-
-    visible = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state", sleeper=sleeps.append)
-    assert visible.stop_if_idle(page_inventory=lambda: [object()], stop=lambda: stopped.append(True)) is False
-
-
 def test_explicit_import_is_serialized_and_rechecks_destination_activity(tmp_path: Path) -> None:
     importer = Importer()
     inspections: list[Path] = []
@@ -117,16 +104,6 @@ def test_live_process_discovery_keeps_user_data_dir_with_spaces(tmp_path: Path) 
     finally:
         child.kill()
         child.wait()
-
-
-def test_unknown_idle_inventory_never_stops_or_sleeps(tmp_path: Path) -> None:
-    sleeps: list[float] = []
-    stopped: list[bool] = []
-    coordinator = ChromeLifecycleCoordinator(destination_root=tmp_path / "profile", state_root=tmp_path / "state", sleeper=sleeps.append)
-
-    assert coordinator.stop_if_idle(page_inventory=lambda: None, stop=lambda: stopped.append(True)) is False
-    assert sleeps == []
-    assert stopped == []
 
 
 def _hold_lifecycle_lock(lock_file: str, ready: multiprocessing.Queue, release: multiprocessing.Event) -> None:

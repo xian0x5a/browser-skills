@@ -412,11 +412,6 @@ def _os_crypt(payload: Any) -> Any | None:
         raise SurfAgentError("Local State is not a JSON object")
     return payload.get("os_crypt")
 
-def write_local_state_os_crypt(path: Path, os_crypt: Any) -> None:
-    # New destinations receive only encryption metadata, never source preferences.
-    write_config(path, {"os_crypt": os_crypt})
-
-
 def validate_cookie_database(path: Path) -> None:
     connection: sqlite3.Connection | None = None
     try:

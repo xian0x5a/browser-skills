@@ -66,6 +66,11 @@ PAGES = {
 <button id="popup-two" onclick="window.open('/late-popup.html?1', 'p1', 'popup,width=400,height=400'); setTimeout(() => window.open('/late-popup.html?2', 'p2', 'popup,width=400,height=400'), 150)">two popups</button>
 <button id="popup-nothing" onclick="window.open('/nocontent', 'p', 'popup,width=400,height=400')">popup nothing</button>
 <button id="popup-finish" onclick="window.open('/finishing.html', 'finishing', 'popup,width=400,height=400')">popup finish</button>
+<a id="newtab-missing" target="_blank" href="/missing.html">new tab missing</a>
+<a id="newtab-redirect" target="_blank" href="/redirect-missing">new tab redirect</a>
+<button id="open-missing" onclick="window.open('/missing.html')">open missing</button>
+<button id="open-blank-then-missing" onclick="const w = window.open(''); w.location = '/missing.html'">open blank then missing</button>
+<button id="alerting-closing" onclick="window.open('/alerting-closing.html')">alerting closing</button>
 <a id="missing" href="/missing.html">missing</a>
 <a id="fine" href="/plain.html">fine</a>""" % {"flood": DIALOG_FLOOD_SIZE},
     "/login.html": """<title>Login</title>
@@ -74,6 +79,7 @@ PAGES = {
     "/asking.html": """<title>Asking</title>
 <button id="ask" onclick="document.body.dataset.seen = JSON.stringify(confirm('Popup asks?'))">ask</button>""",
     "/alerting.html": "<title>Alerting</title><script>alert('Session expired')</script>",
+    "/alerting-closing.html": "<title>AlertingClosing</title><script>alert('Session expired'); window.close()</script>",
     "/onload-confirm.html": "<title>OnLoad</title><script>confirm('Load?')</script>",
     "/finishing.html": """<title>Finishing</title>
 <button id="finish" onclick="if (confirm('Finish?')) { alert('Token expired!'); window.close() }">finish</button>""",
@@ -102,6 +108,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/log?"):
             REQUEST_LOG.append(self.path.removeprefix("/log?"))
             self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/redirect-missing":
+            self.send_response(302)
+            self.send_header("Location", "/missing.html")
             self.end_headers()
             return
         if self.path == "/slow":
@@ -660,3 +671,65 @@ def test_an_eval_whose_code_asks_says_to_check_the_page_and_ran_once_after_the_a
         assert json.loads(count) == "1"
 
 
+
+
+def open_page_count(runtime) -> int:
+    return len([page for page in runtime.browser_or_context.pages if not page.is_closed()])
+
+
+def wait_until_pages(runtime, count: int, what: str) -> None:
+    # Patchright delivers events only while its loop runs, so wait on that loop.
+    deadline = time.monotonic() + 10.0
+    while open_page_count(runtime) != count:
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        runtime._run(asyncio.sleep(0.05))
+
+
+# Issue #95: Patchright gives a popup a page only after its first navigation commits, so an
+# error page that is the popup's first document used to go unreported. The line belongs to the
+# popup's own thread, like any other page event.
+@pytest.mark.parametrize(
+    ("selector", "final_path"),
+    [
+        ("#newtab-missing", "/missing.html"),
+        ("#open-missing", "/missing.html"),
+        ("#newtab-redirect", "/missing.html"),
+        ("#open-blank-then-missing", "/missing.html"),
+    ],
+    ids=["target-blank", "window-open", "redirect", "blank-then-navigate"],
+)
+def test_a_popups_first_error_page_is_reported_once_on_the_popups_own_thread(launch, site, selector, final_path):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup opening on an error page"):
+        open_dialogs_page(runtime, site)
+        opener_output = click(runtime, selector)
+        line = f"navigated to {site}{final_path}: HTTP 404"
+        assert 'opened popup Thread("app/1"): ' in opener_output, opener_output
+        assert "HTTP 404" not in opener_output, f"the line belongs to the popup's thread:\n{opener_output}"
+
+        popup_output = runtime.call("scroll", {"thread": "app/1", "direction": "down"})
+        assert popup_output.count(line) == 1, f"expected the line exactly once in:\n{popup_output}"
+        assert line not in runtime.call("scroll", {"thread": "app/1", "direction": "up"}), "reported twice"
+
+
+def test_a_popup_that_alerted_and_closed_itself_is_announced_with_its_lines(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup that alerts and closes"):
+        open_dialogs_page(runtime, site)
+        clicked = click(runtime, "#alerting-closing")
+        # The popup may close after the click returned; the opener's next action then carries it.
+        wait_until_pages(runtime, 1, "the popup to close itself")
+        scrolled = runtime.call("scroll", {"thread": "app", "direction": "down"})
+        output = clicked + scrolled
+
+        announcement = f'opened and closed popup Thread("app/1"): {site}/alerting-closing.html'
+        assert output.count(announcement) == 1, f"expected one announcement in:\n{output}"
+        # Announcements end their output, and the popup's own lines follow its announcement.
+        announced = clicked if announcement in clicked else scrolled
+        assert announced.endswith(f'{announcement}\n  dialog alert "Session expired": dismissed\n'), output
+        assert output.count("Session expired") == 1, output
+        assert "opened popup" not in output, output
+        assert "app/1" not in listed_threads(runtime)
+
+        again = runtime.call("scroll", {"thread": "app", "direction": "up"})
+        assert "popup" not in again and "Session expired" not in again, f"announced twice:\n{again}"

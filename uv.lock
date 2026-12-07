@@ -497,6 +497,7 @@ name = "surf-agent"
 version = "0.1.0"
 source = { editable = "packages/surf-agent" }
 dependencies = [
+    { name = "idna" },
     { name = "patchright" },
     { name = "platformdirs" },
     { name = "psutil" },
@@ -507,6 +508,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "idna", specifier = ">=3.10" },
     { name = "patchright", specifier = ">=1.64.1,<2" },
     { name = "platformdirs" },
     { name = "psutil", specifier = ">=7.2.2" },

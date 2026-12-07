@@ -15,11 +15,12 @@ Except `emit()` and the page event lines of action output, methods return values
 Action output, the return value of `open`, `click`, `click_at`, `fill`, `upload`, `type_text`, `press`, `scroll`, `wait`, `sleep`, `back` and `answer_dialog`, is one status line such as `clicked`, then a page event line for each thing the page did that the script would not otherwise see:
 
 - `opened popup Thread("<name>/<n>"): <url>`: the thread's page, or one of its popups, opened a popup.
+- `opened and closed popup Thread("<name>/<n>"): <url>`: such a popup closed itself before an action output named it, as a sign-in window that alerts and closes does. The lines its page left follow, indented by two spaces. A popup that closes while it loads can go unreported, and the error status of its page can be missing.
 - `dialog <type> "<message>": dismissed` or `: accepted`: Surf answered the dialog itself: it dismisses an `alert`, and a `confirm` or `prompt` a popup asks before it becomes a popup thread, and accepts `beforeunload` so the page can be left.
 - `dialog <type> "<message>": answered in the window, or its page closed`: a question Surf held for [`answer_dialog`](#threadanswer_dialogaccept--prompt_textnone---str) closed without it, as when a person answered it.
 - `navigated to <url>: HTTP <status>`: the page loaded a document with status 400 or above, such as a login wall (401), a block (403), a missing page (404) or a rate limit (429).
 
-Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest. An error page a new popup loads first is not reported.
+Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest.
 
 ### `Thread(name='default')`
 
@@ -152,7 +153,7 @@ Automatic diff falls back to full output if page identity/origin changes, the di
 
 Failed or incomplete writes leave the baseline unchanged; observation numbers may have gaps so a partly written frame's number is never reused. `emit()` returns `None`, and all frames append to the selected sink; it does not pause the script for an agent decision.
 
-The value of a password field, or of a field the page hides with `-webkit-text-security`, prints as `••••••••` at any length, so a snapshot tells a filled field from an empty one without carrying the secret. On a page with such a field, a text-like field with no ref prints the same mask, because the browser can't confirm what it is. A masked field's enclosing `row`, `cell`, `link`, `button` or similar prints the mask as its name, because those names are built from the field's content. The mask covers snapshots only: `thread.evaluate` returns what the page holds, so don't read a password through it. Treat it as a safeguard, not a guarantee: a revealed password is a text field, and unusual markup can place a value in another node's name.
+The value of a password field, a field the page hides with `-webkit-text-security`, or a field whose `autocomplete` names a one-time code or a card's number or security code (`one-time-code`, `cc-number`, `cc-csc`) prints as `••••••••` at any length, so a snapshot tells a filled field from an empty one without carrying the secret. On a page with such a field, a text-like field with no ref prints the same mask, because the browser can't confirm what it is. A masked field's enclosing `row`, `cell`, `link`, `button` or similar prints the mask as its name, because those names are built from the field's content. The mask covers snapshots only: `thread.evaluate` returns what the page holds, so don't read a password through it. Treat it as a safeguard, not a guarantee: a revealed password is a text field, and unusual markup can place a value in another node's name.
 
 Capture the frame as a value by passing a sink:
 
@@ -231,7 +232,7 @@ Closes remembered pages whose thread names match the glob, with the popups and t
 - `not_visible`, `not_enabled`, `not_editable`: Element exists but cannot take the action. Reveal it, wait for it, or target the real control.
   From `click_at`, `not_visible` means the point lies outside the viewport; read it again from a fresh viewport screenshot.
 - `intercepted`: Another element covers the target; the message names it (often a cookie banner or modal). Dismiss it first.
-- `action_timeout`: Element looked actionable but the action did not finish. Snapshot before retrying.
+- `action_timeout`: Element looked actionable but the action did not finish, or the page `open()`, `back()` or `answer_dialog()` led to has not loaded in time (30 s for `open()` and `back()`) and may still be loading. Snapshot before retrying.
 - `wait_timeout`: A `wait()` condition never held; the message shows what the page showed.
 - `page_closed`: The page closed during the call. Inspect with `is_open()` before reopening. A popup thread never reopens; the message names its thread's pages still open.
 - `page_zoomed`: From `screenshot()`: the page's browser zoom is not 100%, so the image would show the wrong area. Surf clears saved zoom when it starts Chrome, so someone changed zoom during the session: for this site, or Chrome's default in Settings. Ask them to press Ctrl+0 (Cmd+0 on macOS) in the window, or set Settings > Appearance > Page zoom to 100% if that does not help. Otherwise call `browser.stop_bridge()`, which closes every thread, and reopen the page.

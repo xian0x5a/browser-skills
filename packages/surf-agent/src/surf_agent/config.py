@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+import idna
 import tldextract
 
 from .errors import SurfAgentError
@@ -162,13 +163,21 @@ def normalize_domains(values: Iterable[str]) -> tuple[str, ...]:
     for raw in values:
         if not isinstance(raw, str):
             raise SurfAgentError("domain must be a domain name", exit_code=2)
-        value = raw.strip().lower().removeprefix(".")
-        if not value or any(marker in value for marker in (":", "/", "*", "@")) or "://" in raw:
-            raise SurfAgentError(f"invalid cookie domain: {raw!r}", exit_code=2)
         try:
-            ascii_value = value.encode("idna").decode("ascii")
+            # Chrome's host form, which keys its cookies: UTS 46 mapping without transitional
+            # processing, then punycode. Python's own IDNA 2003 codec turned faß.de into
+            # fass.de, another site (issue #69). The mapping also lowercases, and must: str.lower()
+            # makes a final capital sigma ς, where UTS 46 makes σ. Only the mapping, as
+            # Chrome checks neither hyphens nor IDNA 2008 validity: idna.encode() rejects
+            # hosts such as qa--site.netlify.app and 😀.ws.
+            value = idna.uts46_remap(raw.strip(), std3_rules=False, transitional=False).removeprefix(".")
         except UnicodeError as exc:
             raise SurfAgentError(f"invalid cookie domain: {raw!r}", exit_code=2) from exc
+        if not value or any(marker in value for marker in (":", "/", "*", "@")) or "://" in raw:
+            raise SurfAgentError(f"invalid cookie domain: {raw!r}", exit_code=2)
+        ascii_value = ".".join(
+            label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii") for label in value.split(".")
+        )
         try:
             ipaddress.ip_address(ascii_value)
         except ValueError:

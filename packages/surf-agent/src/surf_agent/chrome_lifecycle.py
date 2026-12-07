@@ -4,9 +4,7 @@ import contextlib
 import fcntl
 import os
 import shlex
-import sys
 import threading
-import time
 from pathlib import Path
 from typing import Callable, Iterator, Protocol, Sequence
 
@@ -19,7 +17,7 @@ class CookieImportRunner(Protocol):
 
 
 class ChromeLifecycleCoordinator:
-    """Coordinates import, destination launches, and idle stopping under one lock."""
+    """Coordinates cookie import and destination launches under one lock."""
 
     def __init__(
         self,
@@ -28,15 +26,11 @@ class ChromeLifecycleCoordinator:
         state_root: Path,
         importer: CookieImportRunner | None = None,
         process_inspector: Callable[[Path], bool] | None = None,
-        sleeper: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.destination_root = destination_root
         self.state_root = state_root
         self.importer = importer
         self.process_inspector = process_inspector or (lambda _path: False)
-        self.sleeper = sleeper
-        self.clock = clock
         self._local = threading.local()
 
     @property
@@ -76,32 +70,6 @@ class ChromeLifecycleCoordinator:
             raise SurfAgentError("destination Surf browser profile is active; cannot refresh cookies before startup")
         return self.importer.run(force=force)
 
-    def stop_if_idle(self, *, page_inventory: Callable[[], Sequence[object] | None], stop: Callable[[], object]) -> bool:
-        """Stop only after two successful, zero user-visible-page inventories."""
-        with self.locked():
-            first = page_inventory()
-            if first is None:
-                self._warn_unknown_inventory()
-                return False
-            if first:
-                return False
-            self.sleeper(2.0)
-            second = page_inventory()
-            if second is None:
-                self._warn_unknown_inventory()
-                return False
-            if second:
-                return False
-            try:
-                stop()
-            except Exception as exc:
-                print(f"surf-agent: warning: could not stop idle browser bridge: {exc}", file=sys.stderr)
-                return False
-            return True
-
-    def _warn_unknown_inventory(self) -> None:
-        print("surf-agent: warning: could not verify whether user-visible browser pages remain; leaving bridge running", file=sys.stderr)
-
     @contextlib.contextmanager
     def locked(self) -> Iterator[None]:
         depth = getattr(self._local, "depth", 0)
@@ -112,22 +80,29 @@ class ChromeLifecycleCoordinator:
             finally:
                 self._local.depth -= 1
             return
-        descriptor: int | None = None
+        descriptor = self._acquire_lock()
+        self._local.depth = 1
         try:
-            self.state_root.mkdir(parents=True, exist_ok=True)
-            descriptor = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            self._local.depth = 1
             yield
-        except OSError as exc:
-            raise SurfAgentError(f"could not acquire browser lifecycle lock: {exc}") from exc
         finally:
             self._local.depth = 0
-            if descriptor is not None:
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_UN)
-                finally:
-                    os.close(descriptor)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
+    def _acquire_lock(self) -> int:
+        with contextlib.ExitStack() as on_failure:
+            try:
+                self.state_root.mkdir(parents=True, exist_ok=True)
+                descriptor = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+                # Closed on any failure, an interrupted wait for the lock included.
+                on_failure.callback(os.close, descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            except OSError as exc:
+                raise SurfAgentError(f"could not acquire browser lifecycle lock: {exc}") from exc
+            on_failure.pop_all()
+        return descriptor
 
 
 def browser_executable_family(executable: str | None) -> str | None:

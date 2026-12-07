@@ -412,11 +412,6 @@ def _os_crypt(payload: Any) -> Any | None:
         raise SurfAgentError("Local State is not a JSON object")
     return payload.get("os_crypt")
 
-def write_local_state_os_crypt(path: Path, os_crypt: Any) -> None:
-    # New destinations receive only encryption metadata, never source preferences.
-    write_config(path, {"os_crypt": os_crypt})
-
-
 def validate_cookie_database(path: Path) -> None:
     connection: sqlite3.Connection | None = None
     try:
@@ -514,10 +509,14 @@ def chrome_time_now() -> int:
 
 
 def should_import(host_key: Any, expires_utc: Any, config: CookieSourceConfig, now: int) -> bool:
+    # Zero is a session cookie, which belongs to the source browser's session: Surf's
+    # Chrome keeps cookies across its restarts, so a copy would outlive the session the
+    # user chose on the site, as a login without "remember me" (issue #88).
+    if not expires_utc:
+        return False
     # An expired source row would otherwise overwrite a still-valid Surf cookie
-    # with the same identity. Zero is a session cookie, which never expires.
-    expired = bool(expires_utc) and int(expires_utc) <= now
-    return config.scope.includes(str(host_key or "")) and not expired
+    # with the same identity.
+    return config.scope.includes(str(host_key or "")) and int(expires_utc) > now
 
 
 def identifier(value: str) -> str:

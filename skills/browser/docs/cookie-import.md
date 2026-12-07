@@ -8,6 +8,8 @@ Live cookie import runs on Linux and macOS, is opt-in, and limited to explicitly
 
 Before starting an inactive dedicated profile, Surf imports configured cookies only when the source fingerprint changed. There is no timed refresh. Imports upsert matching identities and skip source cookies that have already expired; destination-only cookies survive. Logging out in source Chrome therefore does not delete the corresponding Surf cookie, but same-named cookies a logged-out source still holds overwrite Surf's and can break a login made in Surf. Use one login source per site: a site the user logs in to inside Surf stays out of the import scope.
 
+Session cookies, which a site sets without an expiry, as for a login without "remember me", are not imported: Surf's Chrome keeps cookies across its restarts, so a copy would outlive the session the user chose. Such a login has to happen inside Surf.
+
 Inspect configuration without exposing cookie values:
 
 ```python

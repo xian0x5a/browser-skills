@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -10,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Sequence
 
-from ..constants import CHROME_NEW_WINDOW_TIMEOUT_S, DEFAULT_WAIT_TIMEOUT_MS
+from ..constants import CHROME_NEW_WINDOW_TIMEOUT_S, DEFAULT_WAIT_TIMEOUT_MS, PAGE_LOAD_TIMEOUT_MS
 from ..errors import BridgeToolError, BridgeUnavailable, ErrorCode, SurfAgentError
 from ..snapshots import snapshot_capture_from_page
 from .base import AgentPage, ScreenshotOptions, WaitConditions
@@ -27,7 +28,6 @@ class LocalBridgeClient:
         timeout_s: float,
         port: int,
         profile_dir: Path,
-        startup_error: str,
         bridge_args: Sequence[str] = (),
         timeout_hint: str = "",
         before_start: Callable[[], ContextManager[None]] | None = None,
@@ -37,7 +37,6 @@ class LocalBridgeClient:
         self.timeout_s = timeout_s
         self.port = port
         self.profile_dir = profile_dir
-        self.startup_error = startup_error
         self.bridge_args = tuple(bridge_args)
         self.timeout_hint = timeout_hint
         self.before_start = before_start
@@ -176,7 +175,12 @@ class LocalBridgeClient:
                 if self._health_ok():
                     return
                 time.sleep(0.25)
-        raise SurfAgentError(f"{self.backend_label} bridge did not become healthy; {self.startup_error}")
+        # The bridge's output is discarded (issue #73), and health never waits on Chrome,
+        # which launches on the first page call: only running the bridge shows the cause.
+        raise SurfAgentError(
+            f"{self.backend_label} bridge did not become healthy in {CHROME_NEW_WINDOW_TIMEOUT_S:g}s; "
+            f"to see why, run it in the foreground: {shlex.join(command)}"
+        )
 
     def _health_ok(self) -> bool:
         data = self._health_payload()
@@ -301,10 +305,10 @@ class LocalBridgeBackend:
         )
 
     def open(self, url: str) -> str:
-        return self._call("open", {"url": url})
+        return self._call_holding("open", {"url": url}, PAGE_LOAD_TIMEOUT_MS)
 
     def new(self) -> str:
-        return self._call("new", {"url": self.welcome_url()})
+        return self._call_holding("new", {"url": self.welcome_url()}, PAGE_LOAD_TIMEOUT_MS)
 
     def snapshot(self) -> str:
         return self._call("snapshot")
@@ -350,7 +354,7 @@ class LocalBridgeBackend:
         return self.client.call_tool(name, self._thread_args(payload), extra_timeout_s=hold_ms / 1000)
 
     def back(self) -> str:
-        return self._call("back")
+        return self._call_holding("back", {}, PAGE_LOAD_TIMEOUT_MS)
 
     def answer_dialog(self, accept: bool, prompt_text: str | None) -> str:
         return self._call("answer-dialog", {"accept": accept, "prompt_text": prompt_text})

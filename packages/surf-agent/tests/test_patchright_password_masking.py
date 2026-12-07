@@ -568,3 +568,52 @@ def test_closed_shadow_root_fields_stay_out_of_the_snapshot(runtime, site):
 
     assert "Marker" in snapshot
     assert "S3cr3t-closed-root" not in snapshot
+
+
+# Issue #91: a one-time code or card field is as secret as a password. `autocomplete` is a
+# case-insensitive, space-separated token list, so the secret token can sit among others.
+SECRET_AUTOCOMPLETE = ["one-time-code", "cc-number", "cc-csc", "section-pay billing cc-number", "CC-CSC"]
+
+
+@pytest.mark.parametrize("autocomplete", SECRET_AUTOCOMPLETE, ids=SECRET_AUTOCOMPLETE)
+def test_autocomplete_secret_field_renders_only_the_mask_on_a_page_without_a_password(runtime, site, autocomplete):
+    open_page(runtime, site, f'<input id="f" type="text" autocomplete="{autocomplete}" aria-label="CodeField">')
+    secret = "S3cr3t-495812"
+    assert runtime.call("fill", {"uid": "#f", "text": secret}) == "filled\n"
+    snapshot = snapshot_of(runtime)
+    block = field_block(snapshot, "CodeField")
+
+    assert secret not in snapshot, snapshot
+    assert MASK in block and not re.search("•{9,}", block), block
+
+    assert runtime.call("fill", {"uid": f"@{ref_of(snapshot, 'CodeField')}", "text": "new"}) == "filled\n"
+    assert runtime.call("eval", {"code": "() => f.value"}).strip().strip('"') == "new"
+
+
+def test_html_fallback_omits_card_number_value_attribute(runtime, site, forced_html_fallback):
+    open_page(
+        runtime,
+        site,
+        '<p>Fallback marker</p><input type="text" autocomplete="cc-number" value="CARDATTR">'
+        '<input type="text" value="ORDINARYATTR">',
+    )
+    snapshot = snapshot_of(runtime)
+    assert "Fallback marker" in snapshot
+    assert "ORDINARYATTR" in snapshot
+    assert "CARDATTR" not in snapshot
+
+
+UNMASKED_AUTOCOMPLETE = [
+    ('<input id="f" type="text" autocomplete="cc-name" aria-label="Field">', "cc-name"),
+    ('<input id="f" type="text" autocomplete="email" aria-label="Field">', "email"),
+    ('<input id="f" type="text" autocomplete="username" aria-label="Field">', "username"),
+    # A revealed password reads as a text field: a deliberate earlier decision.
+    ('<input id="f" type="text" autocomplete="current-password" aria-label="Field">', "revealed-password"),
+]
+
+
+@pytest.mark.parametrize("html", [h for h, _ in UNMASKED_AUTOCOMPLETE], ids=[i for _, i in UNMASKED_AUTOCOMPLETE])
+def test_other_autocomplete_fields_keep_their_values(runtime, site, html):
+    open_page(runtime, site, html)
+    runtime.call("fill", {"uid": "#f", "text": "visible-value"})
+    assert "visible-value" in field_block(snapshot_of(runtime), "Field")

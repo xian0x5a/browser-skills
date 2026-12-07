@@ -15,10 +15,6 @@ from .constants import CONTEXT_RESTART_REQUIRED
 from .last_session import forget_last_session
 from .launch_args import profile_launch_args
 
-# Patchright ships with surf-agent; what a fresh host most often lacks is Chrome,
-# which automation launches through Patchright's `chrome` channel.
-PATCHRIGHT_STARTUP_HINT = "install Google Chrome in its standard location, where Patchright's `chrome` channel finds it"
-
 
 class PatchrightBridgeClient(LocalBridgeClient):
     def __init__(self, *, timeout_s: float, port: int, profile_dir: Path, disk_cache_dir: Path | None = None) -> None:
@@ -28,7 +24,6 @@ class PatchrightBridgeClient(LocalBridgeClient):
             timeout_s=timeout_s,
             port=port,
             profile_dir=profile_dir,
-            startup_error=PATCHRIGHT_STARTUP_HINT,
             bridge_args=("--disk-cache-dir", str(disk_cache_dir)) if disk_cache_dir else (),
             timeout_hint="; restart it with `Browser().stop_bridge()` if it stays wedged",
         )

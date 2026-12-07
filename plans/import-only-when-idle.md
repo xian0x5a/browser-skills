@@ -1,5 +1,5 @@
 ---
-status: in progress
+status: done
 ---
 
 # Import cookies only when the browser is idle (issue #86)
@@ -54,7 +54,7 @@ Concrete failure case: another agent calls `open()` while `stop-if-idle` waits f
 - [x] Implementation
 - [x] Docs
 - [x] Review: four findings fixed with regression tests written first (a failed import kept the extended scope; two imports at once dropped a domain; any stop error read as a refusal; lock keys by path spelling), plus a stop already under way now waited for. A client call that meets a bridge just as it exits is a separate, older race: issue #106.
-- [ ] Suite, pin, PR
+- [x] Suite, pin, PR: #107, stacked on #105.
 
 ## Surprises & Discoveries
 
@@ -69,3 +69,5 @@ Concrete failure case: another agent calls `open()` while `stop-if-idle` waits f
 - Refuse rather than wait for the browser to become idle: an import is the agent's choice, and the agent can close its threads and retry, while a wait could outlast a person's open tab indefinitely.
 
 ## Outcomes & Retrospective
+
+`import_cookies_for` now closes nothing: the bridge refuses with `browser_in_use` while a thread, a tab or a call is open, and the lock spans stop, scope update and import. Left as is: an import that fails after Surf's cookie database was written still rolls the scope back, so that domain's cookies are imported once but left out of later refreshes.

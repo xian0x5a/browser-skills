@@ -519,11 +519,12 @@ class PatchrightRuntime:
                 self.page_events.rename(thread, destination_thread)
             return f"renamed {destination_thread}\n"
         if name == "close":
-            old = self.pages.pop(thread, None)
-            # Before the teardown, which can fail after the thread is already forgotten.
-            self.page_events.discard(thread)
+            old = self.pages.get(thread)
             if old:
+                # Forgotten only once its pages closed, so a failed close can be repeated (issue #67).
                 await self._close_thread_pages(old)
+                self.pages.pop(thread, None)
+            self.page_events.discard(thread)
             # The HTTP handler arms this only after its success response is written.
             self._close_shutdown_pending = True
             return "closed\n"
@@ -786,9 +787,10 @@ class PatchrightRuntime:
             # A new window would not be the popup: it would have lost window.opener.
             raise self._closed_popup_thread_error(thread)
         self._cancel_shutdown_request()
-        old = self.pages.pop(thread, None)
+        old = self.pages.get(thread)
         if old:
             await self._close_thread_pages(old)
+            self.pages.pop(thread, None)
         async with self._browser_lock:
             self._raise_if_stopping()
             try:

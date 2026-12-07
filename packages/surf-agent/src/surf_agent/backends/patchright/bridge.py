@@ -103,6 +103,8 @@ CDP_NEW_WINDOW_POLL_INTERVAL_S = 0.05
 # delays; past this, the next action's output announces it instead.
 POPUP_REPORT_TIMEOUT_S = 3.0
 POPUP_REPORT_POLL_INTERVAL_S = 0.05
+# Sets a closed popup's page event lines, printed in its opener's output, apart as its own.
+CLOSED_POPUP_LINE_INDENT = "  "
 # A page's title comes from its renderer, which never answers while a script spins;
 # listings report such a page untitled rather than hang (issue #72).
 TITLE_READ_TIMEOUT_S = 1.0
@@ -185,7 +187,7 @@ class PatchrightRuntime:
         # Per thread: the last popup thread number given, never reused so a stale handle
         # can't reach a newer popup, and the popup threads no action output announced yet.
         self._popup_numbers: dict[str, int] = {}
-        self._unannounced_popups: dict[str, list[str]] = {}
+        self._unannounced_popups: dict[str, list[tuple[str, PageSlot]]] = {}
         # Popups Surf has accounted for, by target id: held by a popup thread, closed, or
         # waited for once in vain. Kept across calls, so a popup a question kept an action
         # from waiting for is waited for by the next one, the answer included (issue #99).
@@ -395,10 +397,24 @@ class PatchrightRuntime:
             self._awaited_popups -= awaited
 
     def _announce_popups(self, root: str) -> str:
-        # Only the ones still open, with the URL they have now: a popup can close, or its
-        # thread be closed, before an action output announces it.
-        names = [name for name in self._unannounced_popups.pop(root, []) if name in self.pages]
-        return "".join(f'opened popup Thread("{name}"): {self._page_url(self.pages[name].page)}\n' for name in names)
+        # With the URL each has now. One that closed itself first is announced with what
+        # its page did: the agent, never told its name, would not hear it otherwise (issue #95).
+        return "".join(
+            f'opened popup Thread("{name}"): {self._page_url(slot.page)}\n'
+            if name in self.pages
+            else f'opened and closed popup Thread("{name}"): {self._page_url(slot.page)}\n'
+            + self.page_events.drain(name, indent=CLOSED_POPUP_LINE_INDENT)
+            for name, slot in self._unannounced_popups.pop(root, [])
+        )
+
+    def _forget_announcements_closed_with(self, target_id: str) -> None:
+        """Drop the announcements of popups that closed with target_id's page, as the agent asked."""
+        for root, pending in self._unannounced_popups.items():
+            self._unannounced_popups[root] = [
+                (name, slot)
+                for name, slot in pending
+                if slot.target_id != target_id and target_id not in self._popups.openers_of(slot.target_id)
+            ]
 
     def _target_id_of(self, thread: str) -> str | None:
         slot = self.pages.get(thread)
@@ -525,6 +541,9 @@ class PatchrightRuntime:
                     raise RuntimeError(f"thread {thread} has open popup threads; close them before renaming it")
                 self.pages[destination_thread] = self.pages.pop(thread)
                 self.page_events.rename(thread, destination_thread)
+                # Only popups that closed themselves can be left: an open one stops the rename.
+                if thread in self._unannounced_popups:
+                    self._unannounced_popups[destination_thread] = self._unannounced_popups.pop(thread)
             return f"renamed {destination_thread}\n"
         if name == "close":
             old = self.pages.get(thread)
@@ -838,31 +857,42 @@ class PatchrightRuntime:
         """Give a popup to the thread whose page opened it, directly or through other tabs, as a popup thread (docs/adr/0012)."""
         async with self._adopting:
             # Kept attached: detaching a page session can hang on a busy renderer (issue #53).
-            target_id = await self._page_target_id(page.context, page, keep_session=True)
-            if target_id is None:
+            # Even once closed: a popup that closes as it loads still gets its announcement.
+            target_id = await self._page_target_id(page.context, page, keep_session=True, closed_ok=True)
+            # A thread's own window, or a tab of a page no thread holds, which closes with
+            # the thread that let it go.
+            if target_id is None or self._opener_thread_of(target_id) is None:
                 return
-            # Chrome's recorded openers, not Patchright's: Patchright names no opener, and
-            # fires no popup event, once the opener closed, as when a popup opens another
-            # and closes itself in one go.
-            threads_by_target = {slot.target_id: name for name, slot in self.pages.items()}
-            owner = next(
-                (threads_by_target[opener] for opener in self._popups.openers_of(target_id) if opener in threads_by_target),
-                None,
-            )
+            # Before the popup thread exists, so the action that opened the popup waits for it.
+            await self.page_events.report_first_document(page)
+            # Asked again: the opener's thread can close while the page answers.
+            owner = self._opener_thread_of(target_id)
             if owner is None:
-                # A thread's own window, or a tab of a page no thread holds, which closes
-                # with the thread that let it go.
                 return
             root = self._root_of(owner)
             number = self._popup_numbers.get(root, 0) + 1
             self._popup_numbers[root] = number
             name = f"{root}{POPUP_THREAD_SEPARATOR}{number}"
-            self.pages[name] = PageSlot(page=page, page_id=self._next_page_id, target_id=target_id)
+            slot = PageSlot(page=page, page_id=self._next_page_id, target_id=target_id)
             self._next_page_id += 1
             self.page_events.adopt(page, name)
-            self._unannounced_popups.setdefault(root, []).append(name)
+            # Named even when it closed meanwhile, so its announcement carries what it did.
+            if self._page_is_open(page):
+                self.pages[name] = slot
+                page.on("close", lambda _page: self._forget_popup_thread(name, page))
+            self._unannounced_popups.setdefault(root, []).append((name, slot))
             self._settled_popups.add(target_id)
-            page.on("close", lambda _page: self._forget_popup_thread(name, page))
+
+    def _opener_thread_of(self, target_id: str) -> str | None:
+        """The thread whose page opened target_id's page, directly or through other tabs."""
+        # Chrome's recorded openers, not Patchright's: Patchright names no opener, and
+        # fires no popup event, once the opener closed, as when a popup opens another
+        # and closes itself in one go.
+        threads_by_target = {slot.target_id: name for name, slot in self.pages.items()}
+        return next(
+            (threads_by_target[opener] for opener in self._popups.openers_of(target_id) if opener in threads_by_target),
+            None,
+        )
 
     def _forget_popup_thread(self, name: str, page: Any) -> None:
         slot = self.pages.get(name)
@@ -900,6 +930,7 @@ class PatchrightRuntime:
         # Even when the page had already closed, as when a human closed it: every tab it
         # opened, its popup threads and the tabs Patchright never reported, belongs to it.
         await self._popups.close_popups_of(slot.target_id)
+        self._forget_announcements_closed_with(slot.target_id)
 
     async def _forget_blank_history_entry(self, page: Any) -> None:
         # The window commits about:blank before its first page, so back() would return
@@ -1007,7 +1038,7 @@ class PatchrightRuntime:
                 "or stop the bridge, which closes every thread and clears saved zoom at the next launch",
             )
 
-    async def _page_target_id(self, context: Any, page: Any, *, keep_session: bool = False) -> str | None:
+    async def _page_target_id(self, context: Any, page: Any, *, keep_session: bool = False, closed_ok: bool = False) -> str | None:
         session = None
         try:
             session = await self._maybe_await(context.new_cdp_session(page))
@@ -1015,7 +1046,7 @@ class PatchrightRuntime:
             target_id = response["targetInfo"]["targetId"]
             if not isinstance(target_id, str) or not target_id:
                 raise RuntimeError("Patchright CDP Target.getTargetInfo returned no valid targetId")
-            if not self._page_is_open(page):
+            if not closed_ok and not self._page_is_open(page):
                 return None
             return target_id
         except Exception as exc:

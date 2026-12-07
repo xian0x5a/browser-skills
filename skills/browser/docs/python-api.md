@@ -15,11 +15,12 @@ Except `emit()` and the page event lines of action output, methods return values
 Action output, the return value of `open`, `click`, `click_at`, `fill`, `upload`, `type_text`, `press`, `scroll`, `wait`, `sleep`, `back` and `answer_dialog`, is one status line such as `clicked`, then a page event line for each thing the page did that the script would not otherwise see:
 
 - `opened popup Thread("<name>/<n>"): <url>`: the thread's page, or one of its popups, opened a popup.
+- `opened and closed popup Thread("<name>/<n>"): <url>`: such a popup closed itself before an action output named it, as a sign-in window that alerts and closes does. The lines its page left follow, indented by two spaces. A popup that closes while it loads can go unreported, and the error status of its page can be missing.
 - `dialog <type> "<message>": dismissed` or `: accepted`: Surf answered the dialog itself: it dismisses an `alert`, and a `confirm` or `prompt` a popup asks before it becomes a popup thread, and accepts `beforeunload` so the page can be left.
 - `dialog <type> "<message>": answered in the window, or its page closed`: a question Surf held for [`answer_dialog`](#threadanswer_dialogaccept--prompt_textnone---str) closed without it, as when a person answered it.
 - `navigated to <url>: HTTP <status>`: the page loaded a document with status 400 or above, such as a login wall (401), a block (403), a missing page (404) or a rate limit (429).
 
-Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest. An error page a new popup loads first is not reported.
+Each page event line is also printed to stderr as `Thread("<name>"): <line>`. A line comes with the thread's first action after the event, so a dialog a timer opens after an action returned shows up on the next one. A failed action prints its page event lines the same way before it raises: an error page is often why a `wait()` timed out. Past 20 lines per thread, one line counts the rest.
 
 ### `Thread(name='default')`
 

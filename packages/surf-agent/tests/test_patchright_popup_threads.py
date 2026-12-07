@@ -44,6 +44,7 @@ PAGES = {
 <button id="blind" onclick="window.open('/no-content')">blind</button>
 <button id="hop" onclick="window.open('/plain.html'); window.close()">hop</button>""",
     "/plain.html": "<title>Plain</title>plain",
+    "/self-closing.html": "<title>SelfClosing</title><script>setTimeout(() => window.close(), 500)</script>",
 }
 PAGES["/opener.html"] = """<title>Opener</title>
 <button id="chain" onclick="window.open('/chain.html')">chain</button>"""
@@ -196,7 +197,37 @@ def test_eval_that_opens_a_popup_stays_json_and_the_next_action_announces_it(lau
         assert "opened popup" not in runtime.call("focus", {"thread": "app"})
         announced = runtime.call("scroll", {"thread": "app", "direction": "down"})
         assert announcement(announced).startswith('opened popup Thread("app/1"): '), announced
+        assert "opened and closed" not in announced, announced
         assert "opened popup" not in runtime.call("scroll", {"thread": "app", "direction": "up"}), "announced twice"
+
+
+def test_popup_adopted_between_actions_that_closes_itself_is_announced_as_closed(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "adopted popup closing on a timer"):
+        open_app(runtime, site)
+        runtime.call("eval", {"thread": "app", "code": "void window.open('/self-closing.html')"})
+        wait_until(runtime, lambda: "app/1" in thread_names(runtime), "the popup to be reported as app/1")
+        # No action of the family has run; the page's own timer closes it while the loop runs.
+        wait_until(runtime, lambda: len(open_pages(runtime)) == 1, "the popup to close itself")
+
+        output = runtime.call("scroll", {"thread": "app", "direction": "down"})
+        assert announcement(output) == f'opened and closed popup Thread("app/1"): {site}/self-closing.html', output
+        assert "opened popup" not in output, output
+        assert "app/1" not in thread_names(runtime)
+        assert "popup" not in runtime.call("scroll", {"thread": "app", "direction": "up"}), "announced twice"
+
+
+def test_popup_of_a_closed_root_is_not_announced_to_a_new_thread_of_the_same_name(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup of a closed root"):
+        open_app(runtime, site)
+        runtime.call("eval", {"thread": "app", "code": "void window.open('/plain.html')"})
+        wait_until(runtime, lambda: "app/1" in thread_names(runtime), "the popup to be reported as app/1")
+        runtime.call("close", {"thread": "app"})
+
+        reopened = runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
+        assert "popup" not in reopened, f"announced the old root's popup:\n{reopened}"
+        assert "popup" not in runtime.call("scroll", {"thread": "app", "direction": "down"})
 
 
 def test_popup_that_opens_a_popup_and_closes_itself_hands_the_new_page_to_the_root(launch, site):  # noqa: F811
@@ -222,6 +253,7 @@ def test_announcement_never_names_a_popup_that_closed_before_the_next_action_out
         runtime.call("close", {"thread": "app/1"})
         output = runtime.call("scroll", {"thread": "app", "direction": "down"})
         assert "opened popup" not in output, f"announced a popup that is closed:\n{output}"
+        assert "opened and closed popup" not in output, f"announced a popup the agent closed:\n{output}"
 
 
 def test_closing_a_popup_thread_closes_the_tabs_its_page_opened_that_never_committed(launch, site):  # noqa: F811
@@ -252,3 +284,39 @@ def test_call_in_flight_when_its_popup_closes_itself_names_the_open_threads(laun
             runtime.call("wait-for", {"thread": "app/1", "text": "never appears", "timeoutMs": 30000})
         assert failure.value.code == ErrorCode.PAGE_CLOSED, str(failure.value)
         assert "open threads of app: app" in str(failure.value), str(failure.value)
+
+
+def open_unannounced_popup_of_a_popup(runtime, site: str) -> None:
+    """`app/1` announced to `app`'s action, then `app/2` opened by `app/1` through eval and left unannounced."""
+    open_chain_popup(runtime, site)
+    runtime.call("eval", {"thread": "app/1", "code": "void window.open('/plain.html')"})
+    wait_until(runtime, lambda: "app/2" in thread_names(runtime), "the popup of the popup to be reported as app/2")
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [("close", {"thread": "app/1"}), ("close-matching", {"pattern": "app/1"})],
+    ids=["close", "close-matching"],
+)
+def test_closing_a_popup_never_announces_the_popups_it_opened(launch, site, command, args):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, f"{command} of a popup that opened a popup"):
+        open_unannounced_popup_of_a_popup(runtime, site)
+
+        runtime.call(command, args)
+        output = runtime.call("scroll", {"thread": "app", "direction": "down"})
+        assert "app/2" not in output, f"announced a popup that closed with its opener:\n{output}"
+        assert "app/2" not in thread_names(runtime)
+
+
+def test_replacing_a_root_window_never_announces_the_popups_it_closed(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "new on a root with a popup"):
+        open_app(runtime, site)
+        runtime.call("eval", {"thread": "app", "code": "void window.open('/plain.html')"})
+        wait_until(runtime, lambda: "app/1" in thread_names(runtime), "the popup to be reported as app/1")
+
+        replaced = runtime.call("new", {"thread": "app", "url": f"{site}/plain.html"})
+        assert "popup" not in replaced, f"announced a popup closed by the replacement:\n{replaced}"
+        followed = runtime.call("scroll", {"thread": "app", "direction": "down"})
+        assert "popup" not in followed, f"announced a popup closed by the replacement:\n{followed}"

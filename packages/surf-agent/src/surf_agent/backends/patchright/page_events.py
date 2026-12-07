@@ -28,6 +28,13 @@ from ..bridge_common import BridgeCodedError
 # lines faster than any action reports them.
 MAX_REPORTED_EVENTS_PER_THREAD = 20
 FIRST_ERROR_STATUS = 400
+# The URL and status of the page's current document; about:blank has no navigation entry.
+CURRENT_DOCUMENT_STATUS_SCRIPT = """() => {
+  const [entry] = performance.getEntriesByType("navigation");
+  return entry ? [entry.name, entry.responseStatus] : null;
+}"""
+# Short: the popup's adoption waits for it, and a page frozen in a script never answers.
+FIRST_DOCUMENT_PROBE_TIMEOUT_S = 0.5
 # Dialogs that ask the user to agree; either answer can be the destructive one.
 QUESTION_DIALOG_TYPES = frozenset({"confirm", "prompt"})
 
@@ -51,6 +58,8 @@ class PageEvents:
         # the bridge adopts it; adopt() hands them to the popup's thread. Weak, so a page
         # never adopted, like a tab a human opened, takes its lines with it.
         self._unowned: weakref.WeakKeyDictionary[Any, _ThreadLines] = weakref.WeakKeyDictionary()
+        # Pages whose error page the response listener reported, so already past their first document.
+        self._reported_error_pages: weakref.WeakSet[Any] = weakref.WeakSet()
         # The question each thread's page is frozen on, unanswered.
         self._questions: dict[str, Any] = {}
         # Per thread, the call waiting to hear that its family asked a question. At most one:
@@ -65,15 +74,15 @@ class PageEvents:
         context.on("dialogclosed", self._on_dialog_closed)
         context.on("response", self._on_response)
 
-    def drain(self, thread: str) -> str:
-        """The lines recorded for thread since its last drain, one per event."""
+    def drain(self, thread: str, *, indent: str = "") -> str:
+        """The lines recorded for thread since its last drain, one per event, each after indent."""
         recorded = self._lines.pop(thread, None)
         if recorded is None:
             return ""
         lines = list(recorded.lines)
         if recorded.omitted:
             lines.append(f"{recorded.omitted} more page events not shown")
-        return "".join(f"{line}\n" for line in lines)
+        return "".join(f"{indent}{line}\n" for line in lines)
 
     def is_blocked(self, thread: str) -> bool:
         """Whether a question asked in thread's family waits for an answer."""
@@ -134,6 +143,26 @@ class PageEvents:
         if dialog.type == "prompt":
             return dialog.page, f"{answered}: accepted with {self._quoted(chosen_text)}"
         return dialog.page, f"{answered}: accepted"
+
+    async def report_first_document(self, page: Any) -> None:
+        """Report the error page a popup opened onto, which the response listener misses (issue #95).
+
+        Patchright gives a popup a page only once its first navigation commits, so that
+        navigation's response arrives with no page to name. The page itself still tells
+        its current document's status, unless a later navigation, which the listener
+        does see, replaced the document first.
+        """
+        try:
+            async with asyncio.timeout(FIRST_DOCUMENT_PROBE_TIMEOUT_S):
+                document = await page.evaluate(CURRENT_DOCUMENT_STATUS_SCRIPT)
+        except (TimeoutError, PlaywrightError):
+            # Frozen, navigating on or closed: the popup is adopted without its first status.
+            return
+        if document is None or page in self._reported_error_pages:
+            return
+        url, status = document
+        if status >= FIRST_ERROR_STATUS:
+            self._record(page, self._thread_of(page), self._navigation_line(url, status))
 
     def adopt(self, page: Any, thread: str) -> None:
         """Give thread the lines page recorded before any thread held it."""
@@ -230,7 +259,11 @@ class PageEvents:
             return
         if frame.parent_frame is not None:
             return
-        self._record(page, self._thread_of(page), f"navigated to {response.url}: HTTP {response.status}")
+        self._reported_error_pages.add(page)
+        self._record(page, self._thread_of(page), self._navigation_line(response.url, response.status))
+
+    def _navigation_line(self, url: str, status: int) -> str:
+        return f"navigated to {url}: HTTP {status}"
 
     def _question_text(self, dialog: Any) -> str:
         text = f"{dialog.type} {self._quoted(dialog.message)}"

@@ -10,6 +10,7 @@ Local pages only; never loads a remote site.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -31,6 +32,11 @@ HUNG_AFTER_S = 90.0
 # Far under ACTION_TIMEOUT_MS (5 s): a held question must interrupt the call, not wait out its timeout.
 PROMPTLY_S = 2.0
 SLOW_BODY_DELAY_S = 0.15
+# The bridge's wait for a popup an action opened (POPUP_REPORT_TIMEOUT_S).
+POPUP_WAIT_S = 3.0
+LATE_POPUP_DELAY_S = 0.5
+# Long enough for the opener's click to be inside its popup wait.
+SIBLING_STARTS_AFTER_S = 0.5
 # Long enough for an abandoned open to reopen its window, as it did before the fix.
 ABANDONED_CALL_GRACE_MS = 1500
 MUTATE_THEN_CONFIRM = (
@@ -55,6 +61,10 @@ PAGES = {
 <button id="alert-soon" onclick="setTimeout(() => alert('Soon'), 200)">alert soon</button>
 <button id="confirm-soon" onclick="setTimeout(() => { document.body.dataset.seen = JSON.stringify(confirm('Later?')) }, 200)">confirm soon</button>
 <button id="navigate" onclick="if (confirm('Navigate?')) location.href = '/slow'">navigate</button>
+<button id="popup-ask-now" onclick="window.open('/late-popup.html', 'p', 'popup,width=400,height=400'); confirm('Proceed?')">popup then ask</button>
+<button id="popup-ask-chained" onclick="window.open('/late-popup.html', 'p', 'popup,width=400,height=400'); if (confirm('First?')) confirm('Second?')">popup then chain</button>
+<button id="popup-two" onclick="window.open('/late-popup.html?1', 'p1', 'popup,width=400,height=400'); setTimeout(() => window.open('/late-popup.html?2', 'p2', 'popup,width=400,height=400'), 150)">two popups</button>
+<button id="popup-nothing" onclick="window.open('/nocontent', 'p', 'popup,width=400,height=400')">popup nothing</button>
 <button id="popup-finish" onclick="window.open('/finishing.html', 'finishing', 'popup,width=400,height=400')">popup finish</button>
 <a id="missing" href="/missing.html">missing</a>
 <a id="fine" href="/plain.html">fine</a>""" % {"flood": DIALOG_FLOOD_SIZE},
@@ -96,6 +106,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/slow":
             self.send_slow_page(b"<title>Slow</title><script>alert('Alert!'); confirm('Step 2?')</script>")
+            return
+        if self.path.split("?")[0] == "/late-popup.html":
+            # The popup's first navigation commits well after the answer would otherwise return.
+            time.sleep(LATE_POPUP_DELAY_S)
+            self.send_bytes(b"<title>Late</title>late", "text/html")
+            return
+        if self.path == "/nocontent":
+            self.send_response(204)
+            self.end_headers()
             return
         if self.path == "/slow-app.js":
             time.sleep(SLOW_BODY_DELAY_S)
@@ -258,6 +277,69 @@ def test_a_dialog_with_an_empty_message_is_still_quoted(launch, site):  # noqa: 
     with fails_if_still_running_after(HUNG_AFTER_S, "empty alert"):
         open_dialogs_page(runtime, site)
         assert 'dialog alert "": dismissed' in click(runtime, "#silent")
+
+
+def listed_threads(runtime) -> list[str]:
+    return [row["thread"] for row in json.loads(runtime.call("list", {"thread": "app"}))["pages"]]
+
+
+@pytest.mark.parametrize(
+    ("selector", "questions_before_the_last"),
+    [("#popup-ask-now", 0), ("#popup-ask-chained", 1)],
+    ids=["single", "chained"],
+)
+def test_an_answer_announces_and_lists_a_popup_opened_just_before_the_question(  # noqa: F811
+    launch, site, selector, questions_before_the_last
+):
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup then question"):
+        open_dialogs_page(runtime, site)
+        ask_confirm(runtime, selector)
+        for _ in range(questions_before_the_last):
+            with pytest.raises(BridgeCodedError) as chained:
+                answer(runtime, True)
+            assert chained.value.code == ErrorCode.DIALOG_OPEN
+        output = answer(runtime, True)
+        assert f'opened popup Thread("app/1"): {site}/late-popup.html' in output
+        assert "app/1" in listed_threads(runtime)
+
+
+def test_a_popup_that_never_loads_costs_only_the_action_that_opened_it(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup without a page"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#popup-nothing")
+        started = time.monotonic()
+        runtime.call("sleep", {"thread": "app", "milliseconds": 0})
+        assert time.monotonic() - started < POPUP_WAIT_S / 2
+
+
+def test_a_popup_opened_while_the_action_waits_for_an_earlier_popup_is_announced_too(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "popup during popup wait"):
+        open_dialogs_page(runtime, site)
+        output = click(runtime, "#popup-two")
+        assert f'opened popup Thread("app/1"): {site}/late-popup.html?1' in output
+        assert f'opened popup Thread("app/2"): {site}/late-popup.html?2' in output
+        assert {"app/1", "app/2"} <= set(listed_threads(runtime))
+
+
+def test_an_action_on_a_sibling_thread_does_not_wait_for_a_popup_another_call_opened(launch, site):  # noqa: F811
+    runtime = launch()
+    with fails_if_still_running_after(HUNG_AFTER_S, "sibling during popup wait"):
+        open_dialogs_page(runtime, site)
+        click(runtime, "#signin")
+
+        async def sibling_while_opener_waits() -> float:
+            opener = asyncio.ensure_future(runtime.runtime.call_async("click", {"thread": "app", "uid": "#popup-nothing"}))
+            await asyncio.sleep(SIBLING_STARTS_AFTER_S)
+            started = time.monotonic()
+            await runtime.runtime.call_async("sleep", {"thread": "app/1", "milliseconds": 0})
+            elapsed = time.monotonic() - started
+            await opener
+            return elapsed
+
+        assert runtime._run(sibling_while_opener_waits()) < POPUP_WAIT_S / 2
 
 
 def test_a_popup_that_closed_itself_between_calls_reports_its_dialog_beside_the_page_closed_error(launch, site):  # noqa: F811

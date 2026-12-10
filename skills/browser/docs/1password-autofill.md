@@ -2,18 +2,20 @@
 
 Use this when logging in with the configured 1Password extension. For initial configuration, read [1Password setup](1password-setup.md). Keep passwords, cookies, and other secrets out of printed output.
 
-1Password shows two panels inside the page: the inline menu under a focused sign-in field, and the "Sign in with a passkey" popup. Snapshots don't list their entries and refs can't reach them, but screenshots show both, so select entries with `click_at`.
+1Password shows two panels inside the page. A snapshot reports each one as a status line but lists none of its entries, and refs can't reach them; screenshots show both, so select entries with `click_at`.
+
+- **Sign-in prompt** (1Password's universal sign-in): a bar at the top of a login page that appears when the page loads, with the status `1Password Sign in options are available`. Each entry is a saved login or passkey for the site with a Sign in button, which fills and submits the login. 1Password tries to carry the later steps as well, yet a later step can still bring its own prompt, such as Use passkey, that needs another click.
+- **Inline menu**: the list under a focused sign-in field, with the status `1Password menu is available`. It may stay collapsed, notably while the sign-in prompt shows; `ArrowDown` opens it.
 
 ## Sign in
 
-Click the sign-in field, or its label if the label covers it; the click brings up the 1Password menu. The snapshot then shows the status `1Password menu is available`; without it, 1Password isn't available on this page, so skip the screenshot and follow [Login and human unblock](../SKILL.md#login-and-human-unblock). Otherwise take a screenshot, look for the menu or the passkey popup, and `click_at` the entry for the task's account, preferring the passkey popup when both show. Selecting an entry starts a fill, a submit or a passkey check that finishes later, so wait or poll until the page settles, then check the snapshot; a filled password field shows `••••••••`. Signed in: done. Otherwise clear the login steps the snapshot shows, such as a password field or a Next button. Take another screenshot only when none remain: the next step is then likely a passkey popup, which only a screenshot shows.
+After the page loads, look in the snapshot for the sign-in prompt's status. Without it, click the sign-in field, or its label if the label covers it, and look for the inline menu's status. With neither, 1Password isn't available on this page, so skip the screenshot and follow [Login and human unblock](../SKILL.md#login-and-human-unblock). Otherwise take a screenshot and `click_at` the entry for the task's account, preferring the sign-in prompt's Sign in button when both panels show, since it also submits. Selecting an entry starts a fill, a submit or a passkey check that finishes later, so wait or poll until the page settles, then check the snapshot; a filled password field shows `••••••••`. Signed in: done. Otherwise clear the login steps the snapshot shows, such as a password field or a Next button. Take another screenshot only when none remain: the next step then likely waits in a 1Password prompt, such as Use passkey, which only a screenshot shows.
 
 ```python
-thread.click("@e7")  # sign-in field from the snapshot
-thread.emit(thread.snapshot())  # look for the 1Password menu status
+thread.emit(thread.snapshot())  # look for the 1Password status lines
 thread.screenshot("/tmp/surf-login.png")
-# view the screenshot, then click the entry for the task's account
-thread.click_at(1158, 449)
+# view the screenshot, then click Sign in on the prompt's entry for the task's account
+thread.click_at(1397, 47)
 thread.sleep(3000)
 thread.emit(thread.snapshot())  # signed in? else clear visible steps, then screenshot
 ```

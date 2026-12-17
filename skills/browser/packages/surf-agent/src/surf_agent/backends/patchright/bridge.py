@@ -157,6 +157,12 @@ DOCUMENT_READY_RETRY_INTERVAL_S = 0.1
 # Chrome answers Page.stopLoading at once, or refuses it, as for a page frozen in a script;
 # bounded anyway, since a call runs to completion holding its thread's lock.
 STOP_LOADING_TIMEOUT_S = 2.0
+# Chrome's error for a navigation it cancelled, as it does for a page closing mid-load.
+NAVIGATION_ABORTED_MESSAGE = "net::ERR_ABORTED"
+# How long a cancelled navigation waits for its page to report closing: Chrome reported
+# the close about 3ms after the cancel; the rest is margin for a busy machine. Paid in
+# full only by a cancel with no close behind it, such as a 204 No Content response.
+CLOSE_AFTER_ABORT_TIMEOUT_MS = 500
 # Chrome's Page.resetNavigationHistory error while a back/forward navigation is pending.
 HISTORY_NAVIGATION_PENDING_MESSAGE = "History cannot be pruned"
 # The windowless launch relies on Patchright skipping its first-page wait; if a
@@ -938,6 +944,23 @@ class PatchrightRuntime:
             else:
                 outcome = "and Chrome would not stop loading it: it may still be loading"
             raise timed_out(outcome) from None
+        except PlaywrightError as exc:
+            # A page that closes before its response starts fails the navigation as cancelled,
+            # a few ms before it reports closing: raised as the closed page it is, so open()
+            # reopens the thread and other calls report page_closed (issue #112).
+            if NAVIGATION_ABORTED_MESSAGE in str(exc) and await self._closes_soon(page):
+                raise PlaywrightError(CLOSED_TARGET_MESSAGE) from exc
+            raise
+
+    async def _closes_soon(self, page: Any) -> bool:
+        """Whether page has closed, or closes within CLOSE_AFTER_ABORT_TIMEOUT_MS."""
+        if not self._page_is_open(page):
+            return True
+        try:
+            await self._maybe_await(page.wait_for_event("close", timeout=CLOSE_AFTER_ABORT_TIMEOUT_MS))
+        except PlaywrightError:
+            return False
+        return True
 
     async def _stop_loading(self, page: Any) -> bool:
         """Stop page's load, as a browser's stop button does; False when Chrome would not or did not answer."""

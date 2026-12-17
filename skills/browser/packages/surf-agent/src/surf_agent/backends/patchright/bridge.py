@@ -927,7 +927,8 @@ class PatchrightRuntime:
         if left_s <= 0:
             # Not even started: Chrome can begin a navigation after the stop sent right behind
             # it, which would leave the page loading and the thread hung (issue #109).
-            raise timed_out("and no time was left to load it again: the thread shows the page before")
+            # Named by URL: in open()'s reload, the thread is already on its new, blank window.
+            raise timed_out(f"and no time was left to load it again: the thread shows {self._page_url(page)}")
         try:
             async with asyncio.timeout(left_s):
                 await self._maybe_await(navigate())

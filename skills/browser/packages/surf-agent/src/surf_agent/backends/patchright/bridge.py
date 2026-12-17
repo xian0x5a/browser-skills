@@ -22,6 +22,7 @@ from ...constants import (
     DEFAULT_WAIT_TIMEOUT_MS,
     PACED_COMMANDS,
     PAGE_LOAD_TIMEOUT_MS,
+    PAGE_LOADING_COMMANDS,
     PATCHRIGHT_BACKEND,
     POPUP_THREAD_SEPARATOR,
 )
@@ -117,8 +118,6 @@ PATCHRIGHT_INCOMPATIBLE_DEFAULT_ARGS = ("--password-store=basic", "--use-mock-ke
 # focus. Thread windows are created later, in the background.
 NO_STARTUP_WINDOW_ARG = "--no-startup-window"
 BLANK_PAGE_URL = "about:blank"
-# Paced commands that load a page, so they take their site's next load slot.
-PAGE_LOADING_COMMANDS = frozenset({"new", "open", "back"})
 # Read-only snapshots and commands that lock the threads they touch themselves.
 COMMANDS_WITHOUT_THREAD_LOCK = frozenset({"list", "state", "close-matching", "rename-thread"})
 # Commands whose output reports an action: one status line, then a line for each thing
@@ -651,6 +650,9 @@ class PatchrightRuntime:
                 slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms)
                 return self._format_opened(slot.page)
 
+            # Before the load's timer and its capture reset: waiting for the site's turn is
+            # covered by the client's pacing allowance, and a call refused for it changed nothing.
+            await self.pacing.load(url)
             # The load and its reload in a new window share one page-load timeout: the client
             # waits out one per call, then reports outcome_unknown (issue #110).
             load_started = time.monotonic()
@@ -663,8 +665,6 @@ class PatchrightRuntime:
                     lambda: slot.page.goto(url, wait_until="domcontentloaded", timeout=0),
                     load_timeout_ms,
                     started=load_started,
-                    thread=thread,
-                    url=url,
                 )
                 return self._format_opened(slot.page)
 
@@ -683,9 +683,8 @@ class PatchrightRuntime:
                 await self._wait_for_document_ready(slot.page)
 
             # Paced by the page it leaves: the page it returns to is most often on the same site.
-            await self._load_page(
-                slot.page, "back", go_back, PAGE_LOAD_TIMEOUT_MS, thread=thread, url=self._page_url(slot.page)
-            )
+            await self.pacing.load(self._page_url(slot.page))
+            await self._load_page(slot.page, "back", go_back, PAGE_LOAD_TIMEOUT_MS)
             return self._format_opened(slot.page)
         if name == "text":
             target = args.get("target")
@@ -926,33 +925,25 @@ class PatchrightRuntime:
             # Navigate here rather than handing the URL to Target.createTarget: the target
             # appears before that navigation commits, so the page came back without its URL
             # or content, and under Patchright 1.60 never left about:blank (issue #38).
+            if load_started is None:
+                # After the window exists, so creating it takes no time from the site's
+                # interval. A reload (load_started given) continues its call's load, which
+                # already had its turn.
+                await self.pacing.load(url)
             await self._load_page(
                 page,
                 f"open {url}",
                 lambda: page.goto(url, wait_until="domcontentloaded", timeout=0),
                 PAGE_LOAD_TIMEOUT_MS if load_timeout_ms is None else load_timeout_ms,
                 started=load_started,
-                thread=thread,
-                url=url,
             )
             await self._forget_blank_history_entry(page)
         return slot
 
     async def _load_page(
-        self,
-        page: Any,
-        call: str,
-        navigate: Callable[[], Any],
-        timeout_ms: int,
-        started: float | None = None,
-        *,
-        thread: str,
-        url: str,
+        self, page: Any, call: str, navigate: Callable[[], Any], timeout_ms: int, started: float | None = None
     ) -> None:
         """Run navigate, which loads page with Playwright's own timeout disabled, within timeout_ms.
-
-        It starts once url's site may load again (see Pacing.load): right before the load,
-        so launching Chrome or creating the window takes no time from the site's interval.
 
         timeout_ms counts from started, a time.monotonic() reading, when an earlier load in
         the same call already spent part of it, or else from now; the timeout error still
@@ -972,11 +963,6 @@ class PatchrightRuntime:
                 "open(url, timeout_ms=...) waits longer for a slow site",
             )
 
-        paced_from = time.monotonic()
-        await self.pacing.load(thread, url)
-        if started is not None:
-            # Waiting for the site's turn spends the pacing allowance, not the load's timeout.
-            started += time.monotonic() - paced_from
         left_s = timeout_ms / 1000 - (0.0 if started is None else time.monotonic() - started)
         if left_s <= 0:
             # Not even started: Chrome can begin a navigation after the stop sent right behind

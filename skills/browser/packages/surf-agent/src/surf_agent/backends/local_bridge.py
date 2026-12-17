@@ -15,8 +15,8 @@ from ..constants import (
     CHROME_NEW_WINDOW_TIMEOUT_S,
     DEFAULT_WAIT_TIMEOUT_MS,
     MAX_PACING_WAIT_S,
-    PACED_COMMANDS,
     PAGE_LOAD_TIMEOUT_MS,
+    PAGE_LOADING_COMMANDS,
 )
 from ..errors import BridgeToolError, BridgeUnavailable, ErrorCode, SurfAgentError
 from ..snapshots import snapshot_capture_from_page
@@ -356,9 +356,9 @@ class LocalBridgeBackend:
         return self._call_holding("wait-for", payload, conditions.timeout_ms or DEFAULT_WAIT_TIMEOUT_MS)
 
     def _call_holding(self, name: str, payload: dict[str, Any], hold_ms: int) -> str:
-        # The bridge holds the response for the whole wait, and a paced call's wait for its
-        # turn before it; transport must outlast both.
-        pacing_s = MAX_PACING_WAIT_S if name in PACED_COMMANDS else 0.0
+        # The bridge holds the response for the whole wait, and a page load's wait for its
+        # site's turn before it; transport must outlast both.
+        pacing_s = MAX_PACING_WAIT_S if name in PAGE_LOADING_COMMANDS else 0.0
         return self.client.call_tool(name, self._thread_args(payload), extra_timeout_s=hold_ms / 1000 + pacing_s)
 
     def back(self) -> str:
@@ -394,8 +394,6 @@ class LocalBridgeBackend:
             raise SurfAgentError(f"{self.display_name} bridge returned invalid {name} JSON") from exc
 
     def _call(self, name: str, payload: dict[str, Any] | None = None) -> str:
-        if name in PACED_COMMANDS:
-            return self._call_holding(name, payload or {}, 0)
         return self.client.call_tool(name, self._thread_args(payload))
 
     def _thread_args(self, payload: dict[str, Any] | None) -> dict[str, Any]:

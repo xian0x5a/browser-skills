@@ -26,10 +26,13 @@ DEFAULT_WAIT_TIMEOUT_MS = 10_000
 # calls, and a stalled page ends in action_timeout instead of outcome_unknown (issue #103).
 PAGE_LOAD_TIMEOUT_MS = 30_000
 # Calls the bridge paces on public sites (backends/patchright/pacing.py): ones a person
-# makes, which can load a page. Reads, waits and lifecycle calls run at once.
+# makes, each held to its thread's gap, at most a second, which the base transport timeout
+# absorbs. Reads, waits and lifecycle calls run at once.
 PACED_COMMANDS = frozenset({"new", "open", "back", "click", "click-at", "fill", "upload", "type", "press", "scroll"})
-# Longest a paced call waits for its turn; a longer wait fails with site_busy before the
-# call runs. The client adds it to a paced call's transport timeout, so a call waiting its
+# Paced calls that load a page, so they also wait for their site's turn.
+PAGE_LOADING_COMMANDS = frozenset({"new", "open", "back"})
+# Longest a page load waits for its site's turn; a longer one fails with site_busy before
+# it loads. The client adds it to these calls' transport timeout, so a load waiting its
 # turn never reads as outcome_unknown.
 MAX_PACING_WAIT_S = 20.0
 # Search order for the default browser: Linux executable names on PATH, then the

@@ -4,7 +4,7 @@ status: accepted
 
 # Pace page loads per site in the bridge
 
-Frequent loads of one site made Cloudflare answer 520, and about 60 Google searches within minutes brought a captcha. Only Google search was paced, inside its own CLI; the action CLI's opt-in `do --pace natural` was removed with that CLI, so `Thread.open()` loops and parallel threads hit a site as fast as it answers. The bridge now paces actions on public sites by default. Each thread waits 0.4–1 s between its own actions. Page loads of one site start 2–4 s apart across every thread. A call that cannot start within 20 s fails with `site_busy` before it acts. Local servers (IP addresses, `localhost`, names under no public suffix) and `file:` pages run unpaced.
+Frequent loads of one site made Cloudflare answer 520, and about 60 Google searches within minutes brought a captcha. Only Google search was paced, inside its own CLI; the action CLI's opt-in `do --pace natural` was removed with that CLI, so `Thread.open()` loops and parallel threads hit a site as fast as it answers. The bridge now paces actions on public sites by default. Each thread waits 0.4–1 s between its own actions. Page loads of one site start 2–4 s apart across every thread. An `open` or `back` whose turn is more than 20 s away fails with `site_busy` without loading. Local servers (IP addresses, `localhost`, names under no public suffix) and `file:` pages run unpaced.
 
 ## Considered options
 
@@ -26,14 +26,16 @@ How it limits (weighted: stops the trigger, bursts included, 40; simplicity 25; 
 
 How it sees loads:
 
-- **Observe navigation requests and pace the actions that can cause them.** Chosen. `open` and `back` take the site's next slot right before the load starts, after Chrome's launch and the thread's window creation, which would otherwise eat into the interval and let queued loads start together. Other paced actions wait for the slot without taking it, since most clicks load nothing, and look again after waking, since a load may have taken the slot meanwhile. Every navigation request, a click's, a form's, a redirect hop's or an iframe's, pushes the site's slot. A call is paced only after its own checks pass, so a refused call, such as one blocked by a question, takes no slot.
-- **Intercept document requests with routing.** Rejected: routing disables Playwright's HTTP cache and puts Surf in the path of every load.
+- **Queue the loads Surf starts; count the rest.** Chosen. `open` and `back` take the site's next slot, in call order, right before the load starts: after the call's own checks, Chrome's launch and the thread's window creation, which would otherwise eat into the interval and let queued loads start together. Every navigation request, a click's, a form's, a redirect hop's or an iframe's, pushes the site's slot. Other actions wait only for their thread's gap.
+- **Also hold other actions for the site's slot, since a click may load a page.** Rejected after two review rounds. Most actions load nothing, yet the first one after a load waited 2–4 s. An action holding no slot had to look again after waking, so other threads' loads could postpone it until it failed. A per-call deadline to bound that raced with cancelled calls and broke `open`'s reload.
+- **Hold page loads at the network layer (CDP `Fetch` on `Document` requests).** Rejected. Patchright's `click()` waits for the navigation it caused to commit, so a held load fails the click's 5 s action timeout after the click already ran. Patchright reports a popup only once its first navigation commits, so a held popup load loses its announcement. It would not cost the HTTP cache: Patchright disables that only for its own routes.
+- **Space click-driven loads once a site shows them** (click and press take slots after two click-driven loads of a site within 10 s). Deferred: it also delays the next click after an ordinary two-step drill-down, and no click loop has hit a limit yet.
 
 ## Consequences
 
-- A loop over one site's pages takes about 3 s a page. A thread's first action on a site right after another thread loaded it waits for the slot, whatever the action.
-- The client adds 20 s to the transport timeout of paced calls, and a call's waits end 20 s after it began, so a call waiting its turn ends in `site_busy` or its result, never `outcome_unknown`. A wedged paced call takes that much longer to report.
-- A load Surf did not start itself (a redirect, a script's navigation) is counted but cannot be delayed, so a queued `open` can still start shortly after one.
+- An `open` loop over one site's pages takes about 3 s a page. A click loop through a site's pages is spaced only by the thread's gap and each page's load; several threads doing it at once add up.
+- The client adds 20 s to the transport timeout of `open`, `new` and `back`, the longest a load waits for its slot, so a load waiting its turn ends in `site_busy` or its result, never `outcome_unknown`. A wedged load takes that much longer to report. The thread's gap, at most 1 s, fits in the base transport timeout.
+- A load Surf did not start itself (a click's, a redirect's, a script's) is counted but not delayed, so it can start right after another load of the site.
 - Pacing state lives in the bridge process; a restarted bridge starts with none.
 - `surf-google-search` no longer paces itself; its cross-process lock still runs one search at a time.
 - No opt-out: none was asked for.

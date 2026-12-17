@@ -43,7 +43,7 @@ def site_of(url: str) -> str | None:
 
 
 class Pacing:
-    """When each paced action may start; one per bridge, shared by all its threads."""
+    """When each paced action and page load may start; one per bridge, shared by all its threads."""
 
     def __init__(
         self,
@@ -59,91 +59,64 @@ class Pacing:
         self._last_action: dict[str, float] = {}
         # Per site: when its next page load may start.
         self._next_load: dict[str, float] = {}
-        # Per thread with a paced action in flight: when its waits must be over, so no
-        # call waits longer than the client allows for (MAX_PACING_WAIT_S). A thread runs
-        # one call at a time, so this is the action's own.
-        self._deadlines: dict[str, float] = {}
 
     def attach(self, context: Any) -> None:
-        # Context-level, so loads no paced call started count too: a click, a form, a
-        # redirect hop, a popup, an iframe.
+        # Context-level, so loads Surf did not start count too: a click's, a form's, a
+        # redirect hop's, a popup's, an iframe's.
         context.on("request", self._on_request)
 
     @contextlib.asynccontextmanager
     async def action(self, thread: str, url: str, *, loads: bool) -> AsyncIterator[None]:
-        """Paces thread's action on url: the page it acts on or, for a load, the page it loads.
+        """Holds thread's action on url, the page it acts on or loads, to the thread's gap.
 
-        On a public site the action starts after the thread's gap. One that loads no page
-        also waits until the site may load again, since it may load one; a load waits for
-        the site's turn in load(), right before it starts. Raises site_busy, taking
-        nothing, once the action could not start within MAX_PACING_WAIT_S.
+        Only the gap: an action waits for no other thread, since most actions load nothing
+        and one that does cannot be held back once it runs. A load also waits for its
+        site's turn, in load(). One that could not get a turn fails here, before the call
+        creates a window it would leave blank.
         """
         site = site_of(url)
         if site is None:
             yield
             return
-        deadline = self._clock() + MAX_PACING_WAIT_S
-        self._deadlines[thread] = deadline
-        try:
-            if loads:
-                # Before the call creates a window it could not load anything into.
-                self._require_turn_by(site, deadline)
-            await self._wait_for_gap(thread)
-            if not loads:
-                await self._wait_for_site(site, deadline, takes_slot=False)
-        except BaseException:
-            del self._deadlines[thread]
-            raise
+        if loads:
+            self._next_start(site)
+        last_action = self._last_action.get(thread)
+        if last_action is not None:
+            wait = last_action + self._sample(*ACTION_GAP_S) - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
         try:
             yield
         finally:
-            del self._deadlines[thread]
             now = self._clock()
             self._last_action[thread] = now
             self._expire(now)
 
-    async def load(self, thread: str, url: str) -> None:
-        """Waits until url's site may load, right before thread starts loading url, and takes its slot."""
+    async def load(self, url: str) -> None:
+        """Takes the next page load slot of url's site and waits for it; call right before loading url.
+
+        Raises site_busy, taking nothing, when that slot is more than MAX_PACING_WAIT_S away.
+        """
         site = site_of(url)
         if site is None:
             return
-        deadline = self._deadlines.get(thread, self._clock() + MAX_PACING_WAIT_S)
-        await self._wait_for_site(site, deadline, takes_slot=True)
-
-    async def _wait_for_gap(self, thread: str) -> None:
-        last_action = self._last_action.get(thread)
-        if last_action is None:
-            return
-        wait = last_action + self._sample(*ACTION_GAP_S) - self._clock()
+        start = self._next_start(site)
+        # Taken before sleeping, so loads of one site queue a slot apart, in call order.
+        self._next_load[site] = start + self._sample(*SITE_LOAD_INTERVAL_S)
+        wait = start - self._clock()
         if wait > 0:
             await self._sleep(wait)
 
-    async def _wait_for_site(self, site: str, deadline: float, *, takes_slot: bool) -> None:
-        while True:
-            start = self._require_turn_by(site, deadline)
-            now = self._clock()
-            if takes_slot:
-                # Taken before sleeping, so loads of one site queue a slot apart.
-                self._next_load[site] = start + self._sample(*SITE_LOAD_INTERVAL_S)
-            if start <= now:
-                return
-            await self._sleep(start - now)
-            if takes_slot:
-                return
-            # Not holding a slot, it looks again: a load may have taken the site's turn
-            # while it slept.
-
-    def _require_turn_by(self, site: str, deadline: float) -> float:
-        """When site may load next; raises site_busy if that is past deadline."""
+    def _next_start(self, site: str) -> float:
+        """When site's next page load may start; raises site_busy if that is more than MAX_PACING_WAIT_S away."""
         now = self._clock()
         start = max(now, self._next_load.get(site, now))
-        if start > deadline:
+        if start - now > MAX_PACING_WAIT_S:
             raise BridgeCodedError(
                 ErrorCode.SITE_BUSY,
-                f"{site} may load its next page in {start - now:.1f}s, past the {MAX_PACING_WAIT_S:g}s "
-                f"a call waits for its turn: Surf spaces page loads of one site {SITE_LOAD_INTERVAL_S[0]:g}-"
-                f"{SITE_LOAD_INTERVAL_S[1]:g}s apart across all threads. The call stopped before acting "
-                f"on the page; retry later, or load {site} from fewer threads at once.",
+                f"{site} has page loads queued for more than {MAX_PACING_WAIT_S:g}s: Surf starts page loads "
+                f"of one site {SITE_LOAD_INTERVAL_S[0]:g}-{SITE_LOAD_INTERVAL_S[1]:g}s apart across all "
+                f"threads. Nothing was loaded; retry later, or load {site} from fewer threads at once.",
             )
         return start
 
@@ -153,8 +126,8 @@ class Pacing:
         site = site_of(request.url)
         if site is None:
             return
-        # The minimum interval, not a sampled one: a load a paced call started has already
-        # taken its sampled slot, which this must not stretch.
+        # The minimum interval, not a sampled one: a load Surf started has already taken
+        # its sampled slot, which this must not stretch.
         now = self._clock()
         self._next_load[site] = max(self._next_load.get(site, now), now + SITE_LOAD_INTERVAL_S[0])
 

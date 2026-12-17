@@ -27,23 +27,20 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
   `answer-dialog`, `focus`, `close`, browser lifecycle.
 - **Thread gap.** A paced action on a public site starts at least 0.4–1.0 s (sampled per
   action) after its thread's previous paced action on a public site finished. Each thread
-  (popup threads included) has its own.
+  (popup threads included) has its own. Actions wait for nothing else.
 - **Site slot.** Each site has a next-load time shared by every thread of the bridge.
-  - `open`, `new` and `back` take the slot of the site they load (`back`: the current page's
-    site) right before the load starts, after launch and window creation, and push it 2–4 s
-    (sampled) later.
-  - Other paced actions on an open page of the site wait for the slot without taking it: a
-    click may load a page, but most clicks don't. After waking they look again, since a load
-    may have taken the slot meanwhile.
+  - `open`, `new` and `back` take the next slot of the site they load (`back`: the current
+    page's site) right before the load starts, after the call's checks, Chrome's launch and
+    window creation, and push it 2–4 s (sampled) later. Slots go in call order.
   - Every navigation request the browser sends (click, form submit, redirect hop, popup,
-    iframe) pushes the slot of its site to at least 2 s after it.
-- **Wait.** Pacing starts only after the call's own checks (a question blocking the thread, a
-  closed popup thread, bad arguments) and Chrome's launch, so a refused call waits for nothing
-  and takes no slot. All of a call's waits end within 20 s of its pacing start; a turn past that
-  fails with `site_busy` before the call acts on the page, taking no slot (at once when the
-  queue already shows it). An `open` that created the thread's window leaves it blank. The
-  client allows 20 s extra transport time on paced calls, so a queued call never ends in
-  `outcome_unknown`. Waiting for a turn does not spend the page-load timeout.
+    iframe) pushes the slot of its site to at least 2 s after it. Those loads are not delayed.
+  - A reload of `open` into a new window (its page closed mid-load) continues the same load
+    and takes no new slot.
+- **Busy.** A load whose slot is more than 20 s away fails with `site_busy`, taking no slot
+  and loading nothing (an `open` that created the thread's window may leave it blank;
+  `open` checks once before creating it). The client adds 20 s to the transport timeout of
+  `open`, `new` and `back` only. Waiting for a slot spends neither the page-load timeout nor
+  `open`'s captured responses.
 - **State.** Pacing entries expire once they can no longer delay anything, so renaming or
   closing a thread needs no pacing bookkeeping.
 - `surf-google-search` drops its own pacer: the bridge spaces google.com loads. Its
@@ -63,9 +60,15 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
   - Sliding window (N per minute): 3, 3, 4, 4 = 3.35. Allows the whole budget as one burst.
 - **In the bridge, not the client.** Each script runs in a fresh interpreter; the bridge outlives
   them and serves every agent and thread of the profile (ADR 0010).
-- **Observe navigation requests, not intercept them.** Routing disables Playwright's HTTP cache
-  and puts Surf in the request path. Observing cannot delay a click-triggered load, so paced
-  actions on the site wait for its slot instead.
+- **S1: queue only the loads Surf starts; actions wait only for their thread's gap.** Chosen
+  after two review rounds and an advisor round (Gemini 4 Neon agreed). Holding every action
+  for the site's slot made the first action after a load wait, let other threads' loads
+  postpone an action until `site_busy`, and needed a per-call deadline that raced with
+  cancelled calls. Weighted (stops bursts incl. click paging 35, no needless waits 25, no
+  starvation 15, simple 25): S1 4.30; hold loads at the network layer 4.25 but infeasible
+  (see ADR 0016); S1 plus per-thread click-loop detection 4.15; hold actions without
+  re-checking 3.50; round-2 design 2.80. Site-level click-loop spacing (S5) deferred until a
+  click loop hits a limit.
 - **Fail with `site_busy` instead of queueing without bound.** The client's transport timeout
   must cover the wait, or a queued call reads as `outcome_unknown` while it may still run.
 - **No opt-out.** Not requested; the old CLI's `--pace none` is not carried over.
@@ -108,8 +111,17 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
   click never looked again, and local actions set the thread gap. Fixed: pacing runs after
   the call's checks and launch, loads take their slot in `_load_page`, waits that take no
   slot loop, one 20 s deadline per call. Live tests pass again (540).
-- [ ] Review round 2.
-- [ ] Final test pass: `tests/surf-agent/test_pacing.py` targets the old `Pacing.turn`.
+- [x] Review round 2: the per-call deadline raced with cancelled calls and broke `open`'s
+  reload; a woken action could get `site_busy` on a free site; `open` cleared captured
+  responses before a possible `site_busy`. The user asked why actions wait at all and
+  whether they can starve; they can.
+- [x] Advisor round (Gemini 4 Neon) on S1–S4: S1, plus only page-loading calls get the
+  client's 20 s allowance; network-layer holding is blocked by `click()` waiting for commit
+  and by popup reporting. User chose S1 (G1), interval kept at 2–4 s.
+- [x] S1 implemented.
+- [ ] Final test pass: rewrite `tests/surf-agent/test_pacing.py` for `Pacing.action`/`load`
+  and cover both review rounds' gaps.
+- [ ] Final review.
 
 ## Surprises & Discoveries
 

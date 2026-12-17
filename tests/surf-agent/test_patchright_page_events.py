@@ -21,7 +21,7 @@ import pytest
 
 from surf_agent.backends.bridge_common import BridgeCodedError, page_events_of
 from surf_agent.errors import ErrorCode
-from test_patchright_screenshot_zoom import fails_if_still_running_after, launch  # noqa: F401
+from test_patchright_screenshot_zoom import fails_if_still_running_after
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("SURF_TEST_LIVE_PATCHRIGHT") != "1",
@@ -224,7 +224,7 @@ def answer(runtime, accept: bool, prompt_text: str | None = None, *, thread: str
     return runtime.call("answer-dialog", {"thread": thread, "accept": accept, "prompt_text": prompt_text})
 
 
-def test_clicking_a_link_to_a_missing_page_reports_http_404(launch, site):  # noqa: F811
+def test_clicking_a_link_to_a_missing_page_reports_http_404(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "404 link"):
         open_dialogs_page(runtime, site)
@@ -232,14 +232,14 @@ def test_clicking_a_link_to_a_missing_page_reports_http_404(launch, site):  # no
         assert f"navigated to {site}/missing.html: HTTP 404" in output
 
 
-def test_opening_a_missing_page_reports_http_404(launch, site):  # noqa: F811
+def test_opening_a_missing_page_reports_http_404(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "404 open"):
         output = runtime.call("open", {"thread": "app", "url": f"{site}/missing.html"})
         assert f"navigated to {site}/missing.html: HTTP 404" in output
 
 
-def test_a_successful_page_reports_nothing_extra(launch, site):  # noqa: F811
+def test_a_successful_page_reports_nothing_extra(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "200 page"):
         open_dialogs_page(runtime, site)
@@ -249,7 +249,7 @@ def test_a_successful_page_reports_nothing_extra(launch, site):  # noqa: F811
         assert len(output.strip().splitlines()) == 1
 
 
-def test_a_dialog_opened_after_the_action_returned_is_reported_by_the_next_action(launch, site):  # noqa: F811
+def test_a_dialog_opened_after_the_action_returned_is_reported_by_the_next_action(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "late dialog"):
         open_dialogs_page(runtime, site)
@@ -260,7 +260,7 @@ def test_a_dialog_opened_after_the_action_returned_is_reported_by_the_next_actio
         assert 'dialog alert "too late": dismissed' in later
 
 
-def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):  # noqa: F811
+def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "dialog flood"):
         open_dialogs_page(runtime, site)
@@ -270,7 +270,7 @@ def test_events_past_the_per_page_limit_are_counted_in_one_line(launch, site):  
         assert lines[-1] == f"{DIALOG_FLOOD_SIZE - REPORTED_PER_PAGE} more page events not shown"
 
 
-def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site):  # noqa: F811
+def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "self-closing popup"):
         open_dialogs_page(runtime, site)
@@ -283,7 +283,7 @@ def test_a_popup_that_closes_itself_after_a_dialog_still_reports_it(launch, site
         assert 'dialog alert "Expired": dismissed' in reported
 
 
-def test_a_dialog_with_an_empty_message_is_still_quoted(launch, site):  # noqa: F811
+def test_a_dialog_with_an_empty_message_is_still_quoted(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "empty alert"):
         open_dialogs_page(runtime, site)
@@ -299,7 +299,7 @@ def listed_threads(runtime) -> list[str]:
     [("#popup-ask-now", 0), ("#popup-ask-chained", 1)],
     ids=["single", "chained"],
 )
-def test_an_answer_announces_and_lists_a_popup_opened_just_before_the_question(  # noqa: F811
+def test_an_answer_announces_and_lists_a_popup_opened_just_before_the_question(
     launch, site, selector, questions_before_the_last
 ):
     runtime = launch()
@@ -315,7 +315,7 @@ def test_an_answer_announces_and_lists_a_popup_opened_just_before_the_question( 
         assert "app/1" in listed_threads(runtime)
 
 
-def test_a_popup_that_never_loads_costs_only_the_action_that_opened_it(launch, site):  # noqa: F811
+def test_a_popup_that_never_loads_costs_only_the_action_that_opened_it(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup without a page"):
         open_dialogs_page(runtime, site)
@@ -325,7 +325,7 @@ def test_a_popup_that_never_loads_costs_only_the_action_that_opened_it(launch, s
         assert time.monotonic() - started < POPUP_WAIT_S / 2
 
 
-def test_a_popup_opened_while_the_action_waits_for_an_earlier_popup_is_announced_too(launch, site):  # noqa: F811
+def test_a_popup_opened_while_the_action_waits_for_an_earlier_popup_is_announced_too(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup during popup wait"):
         open_dialogs_page(runtime, site)
@@ -335,7 +335,7 @@ def test_a_popup_opened_while_the_action_waits_for_an_earlier_popup_is_announced
         assert {"app/1", "app/2"} <= set(listed_threads(runtime))
 
 
-def test_an_action_on_a_sibling_thread_does_not_wait_for_a_popup_another_call_opened(launch, site):  # noqa: F811
+def test_an_action_on_a_sibling_thread_does_not_wait_for_a_popup_another_call_opened(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "sibling during popup wait"):
         open_dialogs_page(runtime, site)
@@ -353,7 +353,7 @@ def test_an_action_on_a_sibling_thread_does_not_wait_for_a_popup_another_call_op
         assert runtime._run(sibling_while_opener_waits()) < POPUP_WAIT_S / 2
 
 
-def test_a_popup_that_closed_itself_between_calls_reports_its_dialog_beside_the_page_closed_error(launch, site):  # noqa: F811
+def test_a_popup_that_closed_itself_between_calls_reports_its_dialog_beside_the_page_closed_error(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup closing on a timer"):
         open_dialogs_page(runtime, site)
@@ -367,7 +367,7 @@ def test_a_popup_that_closed_itself_between_calls_reports_its_dialog_beside_the_
         assert 'dialog alert "Expired": dismissed' in page_events_of(failure.value)
 
 
-def test_recorded_lines_move_with_rename_thread(launch, site):  # noqa: F811
+def test_recorded_lines_move_with_rename_thread(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "rename with pending lines"):
         runtime.call("open", {"thread": "a", "url": f"{site}/dialogs.html"})
@@ -378,7 +378,7 @@ def test_recorded_lines_move_with_rename_thread(launch, site):  # noqa: F811
         assert 'dialog alert "Soon": dismissed' in output
 
 
-def test_a_closed_threads_lines_do_not_reach_a_new_thread_of_the_same_name(launch, site):  # noqa: F811
+def test_a_closed_threads_lines_do_not_reach_a_new_thread_of_the_same_name(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "close with pending lines"):
         runtime.call("open", {"thread": "a", "url": f"{site}/dialogs.html"})
@@ -389,7 +389,7 @@ def test_a_closed_threads_lines_do_not_reach_a_new_thread_of_the_same_name(launc
         assert "dialog" not in output
 
 
-def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site):  # noqa: F811
+def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup alerting on load"):
         open_dialogs_page(runtime, site)
@@ -398,7 +398,7 @@ def test_a_popup_that_alerts_on_load_reports_it_in_its_first_action(launch, site
         assert 'dialog alert "Session expired": dismissed' in output
 
 
-def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launch, site):  # noqa: F811
+def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "failed wait"):
         open_dialogs_page(runtime, site)
@@ -410,7 +410,7 @@ def test_a_failed_action_carries_its_page_events_beside_an_unchanged_error(launc
         assert 'dialog alert "Soon": dismissed' in page_events_of(failure.value)
 
 
-def test_a_click_on_a_confirm_raises_dialog_open_promptly_and_the_page_stays_unresolved(launch, site):  # noqa: F811
+def test_a_click_on_a_confirm_raises_dialog_open_promptly_and_the_page_stays_unresolved(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "held confirm"):
         open_dialogs_page(runtime, site)
@@ -422,7 +422,7 @@ def test_a_click_on_a_confirm_raises_dialog_open_promptly_and_the_page_stays_unr
         assert not any(entry.startswith("resolved") for entry in REQUEST_LOG)
 
 
-def test_a_prompt_is_quoted_with_its_default_value(launch, site):  # noqa: F811
+def test_a_prompt_is_quoted_with_its_default_value(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "held prompt"):
         open_dialogs_page(runtime, site)
@@ -438,7 +438,7 @@ def test_a_prompt_is_quoted_with_its_default_value(launch, site):  # noqa: F811
     ],
     ids=["eval", "snapshot", "click"],
 )
-def test_while_a_question_is_held_other_calls_fail_without_running(launch, site, command, args):  # noqa: F811
+def test_while_a_question_is_held_other_calls_fail_without_running(launch, site, command, args):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "calls while held"):
         open_dialogs_page(runtime, site)
@@ -462,7 +462,7 @@ def test_while_a_question_is_held_other_calls_fail_without_running(launch, site,
     ],
     ids=["confirm-accept", "confirm-dismiss", "prompt-default", "prompt-text", "prompt-dismiss"],
 )
-def test_the_answer_reaches_the_page(launch, site, selector, accept, prompt_text, status, page_saw_value):  # noqa: F811
+def test_the_answer_reaches_the_page(launch, site, selector, accept, prompt_text, status, page_saw_value):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "answered question"):
         open_dialogs_page(runtime, site)
@@ -472,7 +472,7 @@ def test_the_answer_reaches_the_page(launch, site, selector, accept, prompt_text
         assert page_saw(runtime) == page_saw_value
 
 
-def test_a_chained_question_makes_answer_dialog_raise_dialog_open_again(launch, site):  # noqa: F811
+def test_a_chained_question_makes_answer_dialog_raise_dialog_open_again(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "chained confirm"):
         open_dialogs_page(runtime, site)
@@ -485,7 +485,7 @@ def test_a_chained_question_makes_answer_dialog_raise_dialog_open_again(launch, 
         assert page_saw(runtime) is True
 
 
-def test_a_navigation_after_the_answer_is_reported_in_its_output(launch, site):  # noqa: F811
+def test_a_navigation_after_the_answer_is_reported_in_its_output(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "answer then navigate"):
         open_dialogs_page(runtime, site)
@@ -494,7 +494,7 @@ def test_a_navigation_after_the_answer_is_reported_in_its_output(launch, site): 
         assert f"navigated to {site}/missing.html: HTTP 404" in output
 
 
-def test_an_answer_that_submits_a_form_waits_for_the_destination_page(launch, site):  # noqa: F811
+def test_an_answer_that_submits_a_form_waits_for_the_destination_page(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "answer then form submit"):
         runtime.call("open", {"thread": "app", "url": f"{site}/form.html"})
@@ -504,7 +504,7 @@ def test_an_answer_that_submits_a_form_waits_for_the_destination_page(launch, si
         assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/arrive?"
 
 
-def test_an_answer_to_a_question_asked_while_loading_waits_for_the_page_to_finish_loading(launch, site):  # noqa: F811
+def test_an_answer_to_a_question_asked_while_loading_waits_for_the_page_to_finish_loading(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "answer mid-load"):
         with pytest.raises(BridgeCodedError) as asked:
@@ -513,7 +513,7 @@ def test_an_answer_to_a_question_asked_while_loading_waits_for_the_page_to_finis
         assert 'dialog alert "App initialized": dismissed' in answer(runtime, True)
 
 
-def test_back_to_a_still_loading_page_that_forbids_eval_returns_without_error(launch, site):  # noqa: F811
+def test_back_to_a_still_loading_page_that_forbids_eval_returns_without_error(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "back to csp page"):
         runtime.call("open", {"thread": "app", "url": f"{site}/csp.html"})
@@ -522,7 +522,7 @@ def test_back_to_a_still_loading_page_that_forbids_eval_returns_without_error(la
         assert json.loads(runtime.call("state", {"thread": "app"}))["url"] == f"{site}/csp.html"
 
 
-def test_an_answer_that_goes_back_to_a_page_restored_from_the_back_forward_cache_returns_promptly(launch, site):  # noqa: F811
+def test_an_answer_that_goes_back_to_a_page_restored_from_the_back_forward_cache_returns_promptly(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "answer then bfcache restore"):
         runtime.call("open", {"thread": "app", "url": f"{site}/from.html"})
@@ -542,7 +542,7 @@ def test_an_answer_that_goes_back_to_a_page_restored_from_the_back_forward_cache
     [("sleep", {"milliseconds": 1500}), ("wait-for", {"text": "Never shown", "timeoutMs": 3000})],
     ids=["sleep", "wait-for"],
 )
-def test_a_question_a_timer_opens_after_the_action_interrupts_the_next_call(launch, site, command, args):  # noqa: F811
+def test_a_question_a_timer_opens_after_the_action_interrupts_the_next_call(launch, site, command, args):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "timer question"):
         open_dialogs_page(runtime, site)
@@ -558,7 +558,7 @@ def test_a_question_a_timer_opens_after_the_action_interrupts_the_next_call(laun
         assert page_saw(runtime) is True
 
 
-def test_a_popups_question_blocks_its_opener_and_only_the_popups_own_thread_can_answer_it(launch, site):  # noqa: F811
+def test_a_popups_question_blocks_its_opener_and_only_the_popups_own_thread_can_answer_it(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup question"):
         open_dialogs_page(runtime, site)
@@ -576,7 +576,7 @@ def test_a_popups_question_blocks_its_opener_and_only_the_popups_own_thread_can_
         assert json.loads(runtime.call("eval", {"thread": "app", "code": "() => 1"})) == 1
 
 
-def test_closing_a_thread_releases_its_question(launch, site):  # noqa: F811
+def test_closing_a_thread_releases_its_question(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "close with held question"):
         open_dialogs_page(runtime, site)
@@ -588,7 +588,7 @@ def test_closing_a_thread_releases_its_question(launch, site):  # noqa: F811
         assert not isinstance(nothing_to_answer.value, BridgeCodedError)
 
 
-def test_rename_thread_moves_a_held_question_to_the_new_name(launch, site):  # noqa: F811
+def test_rename_thread_moves_a_held_question_to_the_new_name(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "rename with held question"):
         runtime.call("open", {"thread": "a", "url": f"{site}/dialogs.html"})
@@ -600,7 +600,7 @@ def test_rename_thread_moves_a_held_question_to_the_new_name(launch, site):  # n
         assert answer(runtime, True, thread="b").splitlines()[0] == 'answered confirm "Delete it?": accepted'
 
 
-def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_after_close(launch, site):  # noqa: F811
+def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_after_close(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "abandoned open"):
         runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
@@ -613,7 +613,7 @@ def test_an_open_interrupted_by_an_on_load_question_does_not_reopen_a_window_aft
         assert json.loads(runtime.call("state", {"thread": "app"}))["open"] is False
 
 
-def test_an_answer_that_navigates_to_a_slow_page_owns_that_pages_events_and_question(launch, site):  # noqa: F811
+def test_an_answer_that_navigates_to_a_slow_page_owns_that_pages_events_and_question(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "answer then slow page"):
         open_dialogs_page(runtime, site)
@@ -625,7 +625,7 @@ def test_an_answer_that_navigates_to_a_slow_page_owns_that_pages_events_and_ques
         assert 'dialog alert "Alert!": dismissed' in page_events_of(chained.value)
 
 
-def test_answering_a_popup_that_closes_itself_reports_its_page_events_and_leaves_the_opener_working(launch, site):  # noqa: F811
+def test_answering_a_popup_that_closes_itself_reports_its_page_events_and_leaves_the_opener_working(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup answer events"):
         open_dialogs_page(runtime, site)
@@ -642,7 +642,7 @@ def test_answering_a_popup_that_closes_itself_reports_its_page_events_and_leaves
     [("answer-dialog", {"accept": True}), ("snapshot", {})],
     ids=["answer-dialog", "snapshot"],
 )
-def test_a_closed_popup_thread_raises_page_closed_while_its_opener_holds_a_question(launch, site, command, args):  # noqa: F811
+def test_a_closed_popup_thread_raises_page_closed_while_its_opener_holds_a_question(launch, site, command, args):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "closed popup in a blocked family"):
         open_dialogs_page(runtime, site)
@@ -657,7 +657,7 @@ def test_a_closed_popup_thread_raises_page_closed_while_its_opener_holds_a_quest
         assert closed.value.code == ErrorCode.PAGE_CLOSED
 
 
-def test_an_eval_whose_code_asks_says_to_check_the_page_and_ran_once_after_the_answer(launch, site):  # noqa: F811
+def test_an_eval_whose_code_asks_says_to_check_the_page_and_ran_once_after_the_answer(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "eval that asks"):
         runtime.call("open", {"thread": "app", "url": f"{site}/plain.html"})
@@ -698,7 +698,7 @@ def wait_until_pages(runtime, count: int, what: str) -> None:
     ],
     ids=["target-blank", "window-open", "redirect", "blank-then-navigate"],
 )
-def test_a_popups_first_error_page_is_reported_once_on_the_popups_own_thread(launch, site, selector, final_path):  # noqa: F811
+def test_a_popups_first_error_page_is_reported_once_on_the_popups_own_thread(launch, site, selector, final_path):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup opening on an error page"):
         open_dialogs_page(runtime, site)
@@ -712,7 +712,7 @@ def test_a_popups_first_error_page_is_reported_once_on_the_popups_own_thread(lau
         assert line not in runtime.call("scroll", {"thread": "app/1", "direction": "up"}), "reported twice"
 
 
-def test_a_popup_that_alerted_and_closed_itself_is_announced_with_its_lines(launch, site):  # noqa: F811
+def test_a_popup_that_alerted_and_closed_itself_is_announced_with_its_lines(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup that alerts and closes"):
         open_dialogs_page(runtime, site)

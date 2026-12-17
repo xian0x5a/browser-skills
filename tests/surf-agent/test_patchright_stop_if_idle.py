@@ -10,11 +10,10 @@ import os
 
 import pytest
 
-from surf_agent.backends.patchright.bridge import PatchrightRuntime
 from surf_agent.backends.patchright.constants import CONTEXT_RESTART_REQUIRED
 from surf_agent.chrome_lifecycle import find_active_chrome_roots
 from surf_agent.errors import ErrorCode
-from test_patchright_screenshot_zoom import fails_if_still_running_after, launch, page_value  # noqa: F401
+from test_patchright_screenshot_zoom import fails_if_still_running_after, page_value
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("SURF_TEST_LIVE_PATCHRIGHT") != "1",

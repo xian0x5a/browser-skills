@@ -26,7 +26,6 @@ from threading import Thread
 import pytest
 
 from surf_agent.backends.patchright import bridge
-from runtime_driver import SyncRuntime
 from surf_agent.backends.patchright.bridge import PatchrightRuntime
 
 pytestmark = pytest.mark.skipif(
@@ -82,27 +81,6 @@ def site(tmp_path):
         server.shutdown()
         server.server_close()
         worker.join(timeout=3)
-
-
-@pytest.fixture
-def launch(tmp_path):
-    """Start a runtime on a fresh profile, optionally holding saved preferences."""
-    runtimes: list[PatchrightRuntime] = []
-
-    def start(preferences: dict | None = None) -> PatchrightRuntime:
-        profile = tmp_path / "profile"
-        if preferences is not None:
-            (profile / "Default").mkdir(parents=True)
-            (profile / "Default" / "Preferences").write_text(json.dumps(preferences))
-        runtime = SyncRuntime(PatchrightRuntime(profile_dir=profile, headless=True))
-        runtimes.append(runtime)
-        return runtime
-
-    try:
-        yield start
-    finally:
-        for runtime in runtimes:
-            runtime.stop()
 
 
 def page_value(runtime: PatchrightRuntime, code: str, *, thread: str = "default"):

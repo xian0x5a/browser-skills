@@ -11,11 +11,10 @@ import time
 
 import pytest
 
-from test_patchright_screenshot_zoom import (  # noqa: F401
+from test_patchright_screenshot_zoom import (
     FREEZE_SETTLE_S,
     UNFROZEN_URL,
     fails_if_still_running_after,
-    launch,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -28,7 +27,7 @@ STATE_READ_DEADLINE_S = 5.0
 FREEZE_AFTER_MS = 50
 
 
-def test_list_and_state_answer_while_a_threads_page_is_frozen(launch):  # noqa: F811
+def test_list_and_state_answer_while_a_threads_page_is_frozen(launch):
     runtime = launch()
     runtime.call("open", {"thread": "healthy", "url": UNFROZEN_URL})
     runtime.call("open", {"thread": "frozen", "url": "data:text/html,<title>Doomed</title>"})
@@ -50,7 +49,7 @@ def test_list_and_state_answer_while_a_threads_page_is_frozen(launch):  # noqa: 
         runtime.call("close-matching", {"pattern": "frozen"})
 
 
-def test_state_reports_a_thread_closed_outside_surf_as_not_open(launch):  # noqa: F811
+def test_state_reports_a_thread_closed_outside_surf_as_not_open(launch):
     runtime = launch()
     runtime.call("open", {"thread": "kept", "url": UNFROZEN_URL})
     runtime.call("open", {"thread": "closed-by-human", "url": UNFROZEN_URL})
@@ -65,7 +64,7 @@ def test_state_reports_a_thread_closed_outside_surf_as_not_open(launch):  # noqa
     assert json.loads(runtime.call("state", {"thread": "kept"}))["open"] is True
 
 
-def test_list_omits_a_thread_closed_outside_surf(launch):  # noqa: F811
+def test_list_omits_a_thread_closed_outside_surf(launch):
     runtime = launch()
     runtime.call("open", {"thread": "kept", "url": UNFROZEN_URL})
     runtime.call("open", {"thread": "closed-by-human", "url": UNFROZEN_URL})

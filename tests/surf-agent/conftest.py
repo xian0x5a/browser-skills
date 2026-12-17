@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -29,3 +30,31 @@ def close_sync_runtime_loops():
     yield
     while open_runners:
         open_runners.pop().close()
+
+
+@pytest.fixture
+def launch(tmp_path):
+    """Start a headless runtime on a fresh profile, optionally holding saved preferences.
+
+    Shared by the live Patchright tests; a module that needs another kind of runtime
+    defines its own `launch`, which overrides this one.
+    """
+    from runtime_driver import SyncRuntime
+    from surf_agent.backends.patchright.bridge import PatchrightRuntime
+
+    runtimes: list[SyncRuntime] = []
+
+    def start(preferences: dict | None = None) -> SyncRuntime:
+        profile = tmp_path / "profile"
+        if preferences is not None:
+            (profile / "Default").mkdir(parents=True)
+            (profile / "Default" / "Preferences").write_text(json.dumps(preferences))
+        runtime = SyncRuntime(PatchrightRuntime(profile_dir=profile, headless=True))
+        runtimes.append(runtime)
+        return runtime
+
+    try:
+        yield start
+    finally:
+        for runtime in runtimes:
+            runtime.stop()

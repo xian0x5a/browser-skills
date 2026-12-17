@@ -17,7 +17,7 @@ import pytest
 from surf_agent.backends.bridge_common import BridgeCodedError
 from surf_agent.backends.patchright.tabs import list_tabs
 from surf_agent.errors import ErrorCode
-from test_patchright_screenshot_zoom import fails_if_still_running_after, launch  # noqa: F401
+from test_patchright_screenshot_zoom import fails_if_still_running_after
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("SURF_TEST_LIVE_PATCHRIGHT") != "1",
@@ -116,7 +116,7 @@ def open_app(runtime, site: str) -> None:
     runtime.call("open", {"thread": "app", "url": f"{site}/app.html"})
 
 
-def test_sign_in_popup_is_a_thread_that_reports_back_to_its_opener(launch, site):  # noqa: F811
+def test_sign_in_popup_is_a_thread_that_reports_back_to_its_opener(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "sign-in popup flow"):
         open_app(runtime, site)
@@ -146,7 +146,7 @@ def test_sign_in_popup_is_a_thread_that_reports_back_to_its_opener(launch, site)
         assert thread_names(runtime) == ["app"]
 
 
-def test_target_blank_link_opens_a_popup_thread(launch, site):  # noqa: F811
+def test_target_blank_link_opens_a_popup_thread(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "target=_blank popup"):
         open_app(runtime, site)
@@ -156,7 +156,7 @@ def test_target_blank_link_opens_a_popup_thread(launch, site):  # noqa: F811
         assert runtime.call("text", {"thread": "app/1"}).strip() == "plain"
 
 
-def test_chained_popups_are_flat_and_close_with_their_opener(launch, site):  # noqa: F811
+def test_chained_popups_are_flat_and_close_with_their_opener(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "chained popups"):
         runtime.call("open", {"thread": "app", "url": f"{site}/opener.html"})
@@ -184,7 +184,7 @@ def test_chained_popups_are_flat_and_close_with_their_opener(launch, site):  # n
         assert runtime.finish_response("close") is True
 
 
-def test_eval_that_opens_a_popup_stays_json_and_the_next_action_announces_it(launch, site):  # noqa: F811
+def test_eval_that_opens_a_popup_stays_json_and_the_next_action_announces_it(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "announcement after eval"):
         open_app(runtime, site)
@@ -201,7 +201,7 @@ def test_eval_that_opens_a_popup_stays_json_and_the_next_action_announces_it(lau
         assert "opened popup" not in runtime.call("scroll", {"thread": "app", "direction": "up"}), "announced twice"
 
 
-def test_popup_adopted_between_actions_that_closes_itself_is_announced_as_closed(launch, site):  # noqa: F811
+def test_popup_adopted_between_actions_that_closes_itself_is_announced_as_closed(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "adopted popup closing on a timer"):
         open_app(runtime, site)
@@ -217,7 +217,7 @@ def test_popup_adopted_between_actions_that_closes_itself_is_announced_as_closed
         assert "popup" not in runtime.call("scroll", {"thread": "app", "direction": "up"}), "announced twice"
 
 
-def test_popup_of_a_closed_root_is_not_announced_to_a_new_thread_of_the_same_name(launch, site):  # noqa: F811
+def test_popup_of_a_closed_root_is_not_announced_to_a_new_thread_of_the_same_name(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup of a closed root"):
         open_app(runtime, site)
@@ -230,7 +230,7 @@ def test_popup_of_a_closed_root_is_not_announced_to_a_new_thread_of_the_same_nam
         assert "popup" not in runtime.call("scroll", {"thread": "app", "direction": "down"})
 
 
-def test_popup_that_opens_a_popup_and_closes_itself_hands_the_new_page_to_the_root(launch, site):  # noqa: F811
+def test_popup_that_opens_a_popup_and_closes_itself_hands_the_new_page_to_the_root(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup that hops and closes"):
         open_chain_popup(runtime, site)
@@ -243,7 +243,7 @@ def test_popup_that_opens_a_popup_and_closes_itself_hands_the_new_page_to_the_ro
         assert runtime.call("text", {"thread": "app/2"}).strip() == "plain"
 
 
-def test_announcement_never_names_a_popup_that_closed_before_the_next_action_output(launch, site):  # noqa: F811
+def test_announcement_never_names_a_popup_that_closed_before_the_next_action_output(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "announcement of a closed popup"):
         open_app(runtime, site)
@@ -256,7 +256,7 @@ def test_announcement_never_names_a_popup_that_closed_before_the_next_action_out
         assert "opened and closed popup" not in output, f"announced a popup the agent closed:\n{output}"
 
 
-def test_closing_a_popup_thread_closes_the_tabs_its_page_opened_that_never_committed(launch, site):  # noqa: F811
+def test_closing_a_popup_thread_closes_the_tabs_its_page_opened_that_never_committed(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "close with an uncommitted tab"):
         open_chain_popup(runtime, site)
@@ -274,7 +274,7 @@ def test_closing_a_popup_thread_closes_the_tabs_its_page_opened_that_never_commi
         assert len(left) == 1 and "opener.html" in left[0], f"tabs the closed popup thread opened are still open: {left}"
 
 
-def test_call_in_flight_when_its_popup_closes_itself_names_the_open_threads(launch, site):  # noqa: F811
+def test_call_in_flight_when_its_popup_closes_itself_names_the_open_threads(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "in-flight call on a closing popup"):
         open_chain_popup(runtime, site)
@@ -298,7 +298,7 @@ def open_unannounced_popup_of_a_popup(runtime, site: str) -> None:
     [("close", {"thread": "app/1"}), ("close-matching", {"pattern": "app/1"})],
     ids=["close", "close-matching"],
 )
-def test_closing_a_popup_never_announces_the_popups_it_opened(launch, site, command, args):  # noqa: F811
+def test_closing_a_popup_never_announces_the_popups_it_opened(launch, site, command, args):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, f"{command} of a popup that opened a popup"):
         open_unannounced_popup_of_a_popup(runtime, site)
@@ -309,7 +309,7 @@ def test_closing_a_popup_never_announces_the_popups_it_opened(launch, site, comm
         assert "app/2" not in thread_names(runtime)
 
 
-def test_replacing_a_root_window_never_announces_the_popups_it_closed(launch, site):  # noqa: F811
+def test_replacing_a_root_window_never_announces_the_popups_it_closed(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "new on a root with a popup"):
         open_app(runtime, site)

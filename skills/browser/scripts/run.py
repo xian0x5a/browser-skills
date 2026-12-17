@@ -70,7 +70,7 @@ def uv_python_command(requirements: list[str]) -> list[str] | None:
     # `uv run` exports its own path as UV, so a launcher started by a uv that is
     # not on PATH still finds it.
     uv = shutil.which("uv") or os.environ.get("UV")
-    if uv is None:
+    if not uv:
         print("Surf requires uv: https://docs.astral.sh/uv/getting-started/installation/",
               file=sys.stderr)
         return None

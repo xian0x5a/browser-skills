@@ -23,6 +23,10 @@ def load_surf_launcher():
         return None
     specification = importlib.util.spec_from_file_location("surf_launcher", SURF_LAUNCHER)
     launcher = importlib.util.module_from_spec(specification)
+    # The source loader would cache bytecode in the browser skill's scripts/__pycache__,
+    # leaving files the skill never shipped in another skill's directory. It stays set
+    # because this process only loads the launcher before it execs uv.
+    sys.dont_write_bytecode = True
     specification.loader.exec_module(launcher)
     return launcher
 

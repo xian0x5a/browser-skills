@@ -620,6 +620,10 @@ class PatchrightRuntime:
                 slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms)
                 return self._format_opened(slot.page)
 
+            # The load and its reload in a new window share one page-load timeout: the client
+            # waits out one per call, then reports outcome_unknown (issue #110).
+            load_started = time.monotonic()
+
             async def open_page(slot: PageSlot) -> str:
                 self.network.clear(slot.page)
                 await self._load_page(
@@ -627,12 +631,10 @@ class PatchrightRuntime:
                     f"open {url}",
                     lambda: slot.page.goto(url, wait_until="domcontentloaded", timeout=0),
                     load_timeout_ms,
+                    started=load_started,
                 )
                 return self._format_opened(slot.page)
 
-            # A reload in a new window gets only what the first load left of the timeout: the
-            # client waits out one page-load timeout per call, then reports outcome_unknown (issue #110).
-            load_started = time.monotonic()
             try:
                 return await open_page(existing)
             except Exception as exc:
@@ -913,21 +915,28 @@ class PatchrightRuntime:
         evaluation on a page until its pending navigation commits, so a load left running
         hung each later call on the thread, while the thread still read as open (issue #109).
         """
-        deadline = (time.monotonic() if started is None else started) + timeout_ms / 1000
+
+        def timed_out(outcome: str) -> BridgeCodedError:
+            return BridgeCodedError(
+                ErrorCode.ACTION_TIMEOUT,
+                f"{call}: the page has not loaded in {timeout_ms}ms, {outcome}. "
+                "open(url, timeout_ms=...) waits longer for a slow site",
+            )
+
+        left_s = timeout_ms / 1000 - (0.0 if started is None else time.monotonic() - started)
+        if left_s <= 0:
+            # Not even started: Chrome can begin a navigation after the stop sent right behind
+            # it, which would leave the page loading and the thread hung (issue #109).
+            raise timed_out("and no time was left to load it again: the thread shows the page before")
         try:
-            # Past the deadline already, the timeout fires at once and the load is stopped as usual.
-            async with asyncio.timeout(deadline - time.monotonic()):
+            async with asyncio.timeout(left_s):
                 await self._maybe_await(navigate())
         except TimeoutError:
             if await self._stop_loading(page):
                 outcome = "so Surf stopped loading it: the thread shows what had loaded, or the page before if nothing had"
             else:
                 outcome = "and Chrome would not stop loading it: it may still be loading"
-            raise BridgeCodedError(
-                ErrorCode.ACTION_TIMEOUT,
-                f"{call}: the page has not loaded in {timeout_ms}ms, {outcome}. "
-                "open(url, timeout_ms=...) waits longer for a slow site",
-            ) from None
+            raise timed_out(outcome) from None
 
     async def _stop_loading(self, page: Any) -> bool:
         """Stop page's load, as a browser's stop button does; False when Chrome would not or did not answer."""

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import threading
 import time
+import types
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -241,36 +243,157 @@ def test_open_on_frozen_page_times_out_with_action_timeout(runtime, site) -> Non
 def test_open_reopened_after_mid_load_close_shares_one_page_load_timeout(runtime, site) -> None:
     timeout_ms = 5_000
     close_after_s = timeout_ms / 2_000
+    bound_s = timeout_ms / 1000 + SLACK_S
     # Keep a second window open so closing "main" does not tear down the whole browser context.
     runtime.call("open", {"thread": "keepalive", "url": f"{site.url}/start"})
     runtime.call("open", {"thread": "main", "url": f"{site.url}/start"})
     first_page = runtime.pages["main"].page
-    loop = runtime._runner.get_loop()
     site.stall = "body"
 
-    closed = threading.Event()
-    cancel_close = threading.Event()
+    closed = False
 
-    def close_mid_load() -> None:
-        if not site.first_target_request.wait(timeout=timeout_ms / 1000):
-            return
-        if cancel_close.wait(timeout=close_after_s):
-            return
-        future = asyncio.run_coroutine_threadsafe(first_page.close(), loop)
-        future.result(timeout=5.0)
-        closed.set()
+    async def close_mid_load() -> None:
+        nonlocal closed
+        while not site.first_target_request.is_set():
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(close_after_s)
+        await first_page.close()
+        closed = True
 
-    closer = threading.Thread(target=close_mid_load, daemon=True)
-    closer.start()
-    try:
-        assert_times_out_as_action_timeout(
-            runtime,
-            "open",
-            {"thread": "main", "url": f"{site.url}/target", "timeoutMs": timeout_ms},
-        )
-    finally:
-        cancel_close.set()
-        closer.join(timeout=5.0)
+    async def open_while_closing() -> None:
+        closer = asyncio.create_task(close_mid_load())
+        try:
+            await asyncio.wait_for(
+                runtime.call_async("open", {"thread": "main", "url": f"{site.url}/target", "timeoutMs": timeout_ms}),
+                bound_s,
+            )
+        finally:
+            closer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await closer
 
-    assert closed.is_set(), "initial page was not closed mid-load"
+    with pytest.raises(BridgeCodedError) as raised:
+        try:
+            runtime._run(open_while_closing())
+        except TimeoutError:
+            pytest.fail(f"open was still waiting {bound_s:g}s after the call, past the {timeout_ms}ms page-load timeout")
+    assert raised.value.code == ErrorCode.ACTION_TIMEOUT
+
+    assert closed, "initial page was not closed mid-load"
     assert site.target_requests >= 2, "open did not retry in a new window after the page closed"
+
+    state = json.loads(call_bounded(runtime, "state", {"thread": "main"}))
+    assert state["open"] is True
+    assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "document.readyState"})) != "loading"
+
+
+def test_open_does_not_reload_when_page_load_timeout_is_exhausted_before_reopen(tmp_path) -> None:
+    start_url = "https://site.test/start"
+    target_url = "https://site.test/target"
+    timeout_ms = 200
+    # Longer than timeout_ms so the replacement Chrome window finishes opening only after the budget ran out.
+    reopen_delay_s = 0.35
+
+    class FakePage:
+        def __init__(self, context: FakeContext, url: str, target_id: str) -> None:
+            self.context = context
+            self.url = url
+            self.target_id = target_id
+            self.closed = False
+            self.close_on_goto = False
+
+        def on(self, event: str, handler: object) -> None:
+            pass
+
+        def is_closed(self) -> bool:
+            return self.closed
+
+        def close(self) -> None:
+            self.closed = True
+
+        async def goto(self, url: str, wait_until: str | None = None, timeout: int | None = None) -> None:
+            self.context.goto_urls.append(url)
+            if self.close_on_goto:
+                self.closed = True
+                raise RuntimeError("Target page, context or browser has been closed")
+            # Yield like a real navigation so an expired asyncio.timeout still cancels it,
+            # proving the failure without the early-exit guard is the unwanted second load.
+            await asyncio.sleep(0)
+            self.url = url
+
+    class FakeSession:
+        def __init__(self, context: FakeContext, page: FakePage | None) -> None:
+            self.context = context
+            self.page = page
+
+        def on(self, event: str, handler: object) -> None:
+            pass
+
+        async def send(self, method: str, params: dict[str, object] | None = None) -> dict[str, object]:
+            if method in {"Target.setDiscoverTargets", "Page.resetNavigationHistory", "Page.stopLoading"}:
+                return {}
+            if method == "Target.getTargetInfo":
+                assert self.page is not None
+                return {"targetInfo": {"targetId": self.page.target_id}}
+            if method == "Target.getTargets":
+                return {
+                    "targetInfos": [
+                        {"targetId": p.target_id, "type": "page"}
+                        for p in self.context.pages
+                        if not p.is_closed()
+                    ]
+                }
+            if method == "Target.closeTarget":
+                assert params is not None
+                for p in self.context.pages:
+                    if p.target_id == params["targetId"]:
+                        p.close()
+                return {"success": True}
+            if method == "Target.createTarget":
+                if self.context.create_target_delay_s:
+                    await asyncio.sleep(self.context.create_target_delay_s)
+                target_id = f"target-{len(self.context.created_targets) + 1}"
+                self.context.created_targets.append(target_id)
+                url = str((params or {}).get("url") or "about:blank")
+                self.context.pages.append(FakePage(self.context, url, target_id))
+                return {"targetId": target_id}
+            raise AssertionError(f"unexpected CDP method: {method}")
+
+        def detach(self) -> None:
+            pass
+
+    class FakeContext:
+        def __init__(self) -> None:
+            self.pages: list[FakePage] = []
+            self.goto_urls: list[str] = []
+            self.created_targets: list[str] = []
+            self.create_target_delay_s = 0.0
+            self.browser = types.SimpleNamespace(
+                new_browser_cdp_session=lambda: FakeSession(self, None)
+            )
+
+        def new_page(self) -> FakePage:
+            raise AssertionError("open() should create a background window via CDP, not new_page()")
+
+        def new_cdp_session(self, page: FakePage) -> FakeSession:
+            return FakeSession(self, page)
+
+    context = FakeContext()
+    runtime = SyncRuntime(PatchrightRuntime(profile_dir=tmp_path / "profile"))
+    runtime.browser_or_context = context
+
+    runtime.call("open", {"thread": "main", "url": start_url})
+    first_page = context.pages[0]
+    first_page.close_on_goto = True
+    context.create_target_delay_s = reopen_delay_s
+
+    with pytest.raises(BridgeCodedError) as raised:
+        runtime._run(
+            runtime.call_async("open", {"thread": "main", "url": target_url, "timeoutMs": timeout_ms})
+        )
+
+    assert raised.value.code == ErrorCode.ACTION_TIMEOUT
+    assert len(context.created_targets) == 2, "open did not enter the reopen path after the page closed"
+    assert [u for u in context.goto_urls if u == target_url] == [target_url], (
+        "open started a second load even though no page-load timeout remained"
+    )

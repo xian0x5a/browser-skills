@@ -611,14 +611,20 @@ class PatchrightRuntime:
             return self._format_opened(slot.page)
         if name == "open":
             url = str(args["url"])
+            load_timeout_ms = int(args.get("timeoutMs") or PAGE_LOAD_TIMEOUT_MS)
             existing = self.pages.get(thread)
             if not existing or not self._page_is_open(existing.page):
-                slot = await self._new_page(thread, url=url)
+                slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms)
                 return self._format_opened(slot.page)
 
             async def open_page(slot: PageSlot) -> str:
                 self.network.clear(slot.page)
-                await self._load_page(f"open {url}", lambda: slot.page.goto(url, wait_until="domcontentloaded", timeout=0))
+                await self._load_page(
+                    slot.page,
+                    f"open {url}",
+                    lambda: slot.page.goto(url, wait_until="domcontentloaded", timeout=0),
+                    load_timeout_ms,
+                )
                 return self._format_opened(slot.page)
 
             try:
@@ -626,7 +632,7 @@ class PatchrightRuntime:
             except Exception as exc:
                 if not self._is_closed_target_error(exc):
                     raise
-                slot = await self._new_page(thread, url=url)
+                slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms)
                 return self._format_opened(slot.page)
         slot = await self._page(thread)
         if name == "back":
@@ -635,7 +641,7 @@ class PatchrightRuntime:
                 await self._maybe_await(slot.page.go_back(wait_until="commit", timeout=0))
                 await self._wait_for_document_ready(slot.page)
 
-            await self._load_page("back", go_back)
+            await self._load_page(slot.page, "back", go_back, PAGE_LOAD_TIMEOUT_MS)
             return self._format_opened(slot.page)
         if name == "text":
             target = args.get("target")
@@ -842,7 +848,9 @@ class PatchrightRuntime:
             return slot
         return await self._new_page(thread)
 
-    async def _new_page(self, thread: str, url: str | None = None) -> PageSlot:
+    async def _new_page(
+        self, thread: str, url: str | None = None, load_timeout_ms: int = PAGE_LOAD_TIMEOUT_MS
+    ) -> PageSlot:
         if self._is_popup_thread(thread):
             # A new window would not be the popup: it would have lost window.opener.
             raise self._closed_popup_thread_error(thread)
@@ -870,23 +878,37 @@ class PatchrightRuntime:
             # Navigate here rather than handing the URL to Target.createTarget: the target
             # appears before that navigation commits, so the page came back without its URL
             # or content, and under Patchright 1.60 never left about:blank (issue #38).
-            await self._load_page(f"open {url}", lambda: page.goto(url, wait_until="domcontentloaded", timeout=0))
+            await self._load_page(
+                page, f"open {url}", lambda: page.goto(url, wait_until="domcontentloaded", timeout=0), load_timeout_ms
+            )
             await self._forget_blank_history_entry(page)
         return slot
 
-    async def _load_page(self, call: str, navigate: Callable[[], Any]) -> None:
-        """Run navigate, which loads a page with Playwright's own timeout disabled, within PAGE_LOAD_TIMEOUT_MS.
+    async def _load_page(self, page: Any, call: str, navigate: Callable[[], Any], timeout_ms: int) -> None:
+        """Run navigate, which loads page with Playwright's own timeout disabled, within timeout_ms.
 
         One deadline for the whole load, so a stall before the response headers and one
-        after its first bytes both end in the same classified error (issue #103).
+        after its first bytes both end in the same classified error (issue #103). At the
+        deadline the load is stopped, as a browser's stop button does: Chrome holds every
+        evaluation on a page until its pending navigation commits, so a load left running
+        hung each later call on the thread, while the thread still read as open (issue #109).
         """
         try:
-            async with asyncio.timeout(PAGE_LOAD_TIMEOUT_MS / 1000):
+            async with asyncio.timeout(timeout_ms / 1000):
                 await self._maybe_await(navigate())
         except TimeoutError:
+            await self._stop_loading(page)
             raise BridgeCodedError(
-                ErrorCode.ACTION_TIMEOUT, f"{call}: the page has not loaded in {PAGE_LOAD_TIMEOUT_MS}ms; it may still be loading"
+                ErrorCode.ACTION_TIMEOUT,
+                f"{call}: the page has not loaded in {timeout_ms}ms, so Surf stopped loading it: the thread shows "
+                "what had loaded, or the page before if nothing had. To wait longer, give open() a larger timeout_ms",
             ) from None
+
+    async def _stop_loading(self, page: Any) -> None:
+        # Never detached: detaching a page session hangs on a busy renderer (issue #53), as a
+        # page can be when its load times out; the session ends when the page closes.
+        session = await self._maybe_await(self._context().new_cdp_session(page))
+        await self._maybe_await(session.send("Page.stopLoading"))
 
     async def _adopt_if_popup(self, page: Any) -> None:
         """Give a popup to the thread whose page opened it, directly or through other tabs, as a popup thread (docs/adr/0012)."""

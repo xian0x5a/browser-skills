@@ -24,7 +24,7 @@ class FakeBackend:
     closed: int = 0
     capture_calls: int = 0
 
-    def open(self, url: str) -> str:
+    def open(self, url: str, timeout_ms: int | None = None) -> str:
         self.opened.append(url)
         return f"opened {url}"
 

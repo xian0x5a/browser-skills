@@ -304,8 +304,8 @@ class LocalBridgeBackend:
             title=string_or_none(data.get("title")) or fallback.title,
         )
 
-    def open(self, url: str) -> str:
-        return self._call_holding("open", {"url": url}, PAGE_LOAD_TIMEOUT_MS)
+    def open(self, url: str, timeout_ms: int | None = None) -> str:
+        return self._call_holding("open", {"url": url, "timeoutMs": timeout_ms}, timeout_ms or PAGE_LOAD_TIMEOUT_MS)
 
     def new(self) -> str:
         return self._call_holding("new", {"url": self.welcome_url()}, PAGE_LOAD_TIMEOUT_MS)

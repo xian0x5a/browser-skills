@@ -117,7 +117,7 @@ Signatures are exact; pass keywords as written, such as `timeout_ms=`.
 
 ```python
 thread = Thread(name='default')  # bind once per session
-thread.open(url) -> str
+thread.open(url, *, timeout_ms=None) -> str  # waits 30 s for the page to load unless given timeout_ms
 thread.is_open() -> bool
 thread.click(target) -> str  # target: "@ref" from the latest snapshot, or a CSS selector
 thread.click_at(x, y) -> str  # viewport CSS pixels read off screenshot(); only for content no ref or selector reaches

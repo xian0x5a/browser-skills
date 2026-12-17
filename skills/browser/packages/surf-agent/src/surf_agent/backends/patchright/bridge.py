@@ -630,12 +630,15 @@ class PatchrightRuntime:
                 )
                 return self._format_opened(slot.page)
 
+            # A reload in a new window gets only what the first load left of the timeout: the
+            # client waits out one page-load timeout per call, then reports outcome_unknown (issue #110).
+            load_started = time.monotonic()
             try:
                 return await open_page(existing)
             except Exception as exc:
                 if not self._is_closed_target_error(exc):
                     raise
-                slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms)
+                slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms, load_started=load_started)
                 return self._format_opened(slot.page)
         slot = await self._page(thread)
         if name == "back":
@@ -851,7 +854,13 @@ class PatchrightRuntime:
             return slot
         return await self._new_page(thread)
 
-    async def _new_page(self, thread: str, url: str | None = None, load_timeout_ms: int | None = None) -> PageSlot:
+    async def _new_page(
+        self,
+        thread: str,
+        url: str | None = None,
+        load_timeout_ms: int | None = None,
+        load_started: float | None = None,
+    ) -> PageSlot:
         if self._is_popup_thread(thread):
             # A new window would not be the popup: it would have lost window.opener.
             raise self._closed_popup_thread_error(thread)
@@ -884,12 +893,19 @@ class PatchrightRuntime:
                 f"open {url}",
                 lambda: page.goto(url, wait_until="domcontentloaded", timeout=0),
                 PAGE_LOAD_TIMEOUT_MS if load_timeout_ms is None else load_timeout_ms,
+                started=load_started,
             )
             await self._forget_blank_history_entry(page)
         return slot
 
-    async def _load_page(self, page: Any, call: str, navigate: Callable[[], Any], timeout_ms: int) -> None:
+    async def _load_page(
+        self, page: Any, call: str, navigate: Callable[[], Any], timeout_ms: int, started: float | None = None
+    ) -> None:
         """Run navigate, which loads page with Playwright's own timeout disabled, within timeout_ms.
+
+        timeout_ms counts from started, a time.monotonic() reading, when an earlier load in
+        the same call already spent part of it, or else from now; the timeout error still
+        names the whole timeout_ms, the budget the agent can raise.
 
         One deadline for the whole load, so a stall before the response headers and one
         after its first bytes both end in the same classified error (issue #103). At the
@@ -897,8 +913,10 @@ class PatchrightRuntime:
         evaluation on a page until its pending navigation commits, so a load left running
         hung each later call on the thread, while the thread still read as open (issue #109).
         """
+        deadline = (time.monotonic() if started is None else started) + timeout_ms / 1000
         try:
-            async with asyncio.timeout(timeout_ms / 1000):
+            # Past the deadline already, the timeout fires at once and the load is stopped as usual.
+            async with asyncio.timeout(deadline - time.monotonic()):
                 await self._maybe_await(navigate())
         except TimeoutError:
             if await self._stop_loading(page):

@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 ## Goal
@@ -88,11 +88,12 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
 
 ## Validation
 
-- `Pacing` against a fake clock: thread gap, site slot, waiting without taking a slot, observed
-  loads, `site_busy`, unpaced pages, expiry.
-- Runtime with fake pages: two threads opening one site are spaced; a click right after a load
-  waits; a local page does not.
-- Client: paced calls get the allowance.
+- `Pacing` against a fake clock: thread gap, site slot, observed loads, `site_busy`, unpaced
+  pages.
+- Runtime with fake pages: opens of one site are spaced from when each load starts, in call
+  order; actions that load nothing wait only for their thread's gap; refused calls take no
+  slot; `open`'s reload takes no second slot.
+- Client: only `new`, `open` and `back` get the allowance.
 - Google search tests without the pacer.
 - Full suite; one live run opening one public site twice, measuring the gap.
 
@@ -119,9 +120,11 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
   client's 20 s allowance; network-layer holding is blocked by `click()` waiting for commit
   and by popup reporting. User chose S1 (G1), interval kept at 2–4 s.
 - [x] S1 implemented.
-- [ ] Final test pass: rewrite `tests/surf-agent/test_pacing.py` for `Pacing.action`/`load`
-  and cover both review rounds' gaps.
-- [ ] Final review.
+- [x] Final test pass (4f1262a): `test_pacing.py` rewritten for `Pacing.action`/`load`, both
+  review rounds' gaps covered, each new test proven red. 556 passed.
+- [x] Final review (Gemini 4 Neon): nothing serious. Left as is: no test fires a question
+  while a load sleeps for its slot (safe by inspection: the sleep is cancelled before
+  `goto`); entry expiry is untested (internal).
 
 ## Surprises & Discoveries
 
@@ -131,3 +134,14 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
   MemoryMax=4G -p MemorySwapMax=0` while they change.
 
 ## Outcomes & Retrospective
+
+- Shipped S1: per-thread gap of 0.4–1 s for every paced action on a public site; `open`,
+  `new` and `back` take their site's slot, 2–4 s apart in call order, right before the load;
+  `site_busy` past 20 s. `surf-google-search` lost its own pacer. Decisions live in ADR 0016.
+- Live: two threads opening example.com at once finished 2.6 s apart; a scroll right after
+  the load ran at once.
+- Retrospective: the first design held every action for the site's slot to cover clicks that
+  might navigate. Each fix to it (deadlines, re-check loops) added bugs, and the user's
+  question, "an action is not a request", exposed the premise. Pacing what the site sees
+  (loads Surf starts) and counting the rest was simpler and closed every finding. Click-driven
+  paging stays unspaced until a click loop hits a limit (S5 in ADR 0016).

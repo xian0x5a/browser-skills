@@ -284,8 +284,7 @@ class PatchrightRuntime:
         root = self._root_of(thread)
 
         async def act() -> str:
-            async with self._pacing_turn(name, args, thread):
-                output = await self._call_async(name, args)
+            output = await self._call_async(name, args)
             await self._wait_for_unsettled_popups(root)
             return output
 
@@ -301,17 +300,16 @@ class PatchrightRuntime:
             raise failure from exc
         return output + self.page_events.drain(thread) + self._announce_popups(root)
 
-    def _pacing_turn(self, name: str, args: dict[str, Any], thread: str) -> contextlib.AbstractAsyncContextManager[None]:
+    def _paced(self, name: str, args: dict[str, Any], thread: str) -> contextlib.AbstractAsyncContextManager[None]:
         if name not in PACED_COMMANDS:
             return contextlib.nullcontext()
         if name in {"new", "open"}:
             url = str(args.get("url") or BLANK_PAGE_URL)
         else:
-            # back() is paced by the page it leaves: the page it returns to is most often
-            # on the same site.
+            # A closed page is replaced by a blank window, which nothing paces.
             slot = self.pages.get(thread)
-            url = self._page_url(slot.page) if slot else BLANK_PAGE_URL
-        return self.pacing.turn(thread, url, loads=name in PAGE_LOADING_COMMANDS)
+            url = self._page_url(slot.page) if slot and self._page_is_open(slot.page) else BLANK_PAGE_URL
+        return self.pacing.action(thread, url, loads=name in PAGE_LOADING_COMMANDS)
 
     async def _unless_asked(self, thread: str, work: Callable[[], Awaitable[str]]) -> str:
         """work's output, unless a page of thread's family asks a question first: then stop it (issue #97).
@@ -635,6 +633,12 @@ class PatchrightRuntime:
         if name != "focus" and self.page_events.is_blocked(thread):
             raise self.page_events.question_error(thread, "This call did not run: repeat it after answering.")
         await self._start_async()
+        # Paced only now: a call refused above waits for nothing and takes no slot, and the
+        # launch is not counted as waiting time.
+        async with self._paced(name, args, thread):
+            return await self._page_call_async(name, args, thread)
+
+    async def _page_call_async(self, name: str, args: dict[str, Any], thread: str) -> str:
         if name == "new":
             url = str(args.get("url") or BLANK_PAGE_URL)
             slot = await self._new_page(thread, url=url)
@@ -659,6 +663,8 @@ class PatchrightRuntime:
                     lambda: slot.page.goto(url, wait_until="domcontentloaded", timeout=0),
                     load_timeout_ms,
                     started=load_started,
+                    thread=thread,
+                    url=url,
                 )
                 return self._format_opened(slot.page)
 
@@ -676,7 +682,10 @@ class PatchrightRuntime:
                 await self._maybe_await(slot.page.go_back(wait_until="commit", timeout=0))
                 await self._wait_for_document_ready(slot.page)
 
-            await self._load_page(slot.page, "back", go_back, PAGE_LOAD_TIMEOUT_MS)
+            # Paced by the page it leaves: the page it returns to is most often on the same site.
+            await self._load_page(
+                slot.page, "back", go_back, PAGE_LOAD_TIMEOUT_MS, thread=thread, url=self._page_url(slot.page)
+            )
             return self._format_opened(slot.page)
         if name == "text":
             target = args.get("target")
@@ -923,14 +932,27 @@ class PatchrightRuntime:
                 lambda: page.goto(url, wait_until="domcontentloaded", timeout=0),
                 PAGE_LOAD_TIMEOUT_MS if load_timeout_ms is None else load_timeout_ms,
                 started=load_started,
+                thread=thread,
+                url=url,
             )
             await self._forget_blank_history_entry(page)
         return slot
 
     async def _load_page(
-        self, page: Any, call: str, navigate: Callable[[], Any], timeout_ms: int, started: float | None = None
+        self,
+        page: Any,
+        call: str,
+        navigate: Callable[[], Any],
+        timeout_ms: int,
+        started: float | None = None,
+        *,
+        thread: str,
+        url: str,
     ) -> None:
         """Run navigate, which loads page with Playwright's own timeout disabled, within timeout_ms.
+
+        It starts once url's site may load again (see Pacing.load): right before the load,
+        so launching Chrome or creating the window takes no time from the site's interval.
 
         timeout_ms counts from started, a time.monotonic() reading, when an earlier load in
         the same call already spent part of it, or else from now; the timeout error still
@@ -950,6 +972,11 @@ class PatchrightRuntime:
                 "open(url, timeout_ms=...) waits longer for a slow site",
             )
 
+        paced_from = time.monotonic()
+        await self.pacing.load(thread, url)
+        if started is not None:
+            # Waiting for the site's turn spends the pacing allowance, not the load's timeout.
+            started += time.monotonic() - paced_from
         left_s = timeout_ms / 1000 - (0.0 if started is None else time.monotonic() - started)
         if left_s <= 0:
             # Not even started: Chrome can begin a navigation after the stop sent right behind

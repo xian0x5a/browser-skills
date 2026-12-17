@@ -25,19 +25,25 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
 - **Which commands.** Paced: `new`, `open`, `back`, `click`, `click-at`, `fill`, `upload`,
   `type`, `press`, `scroll`. Unpaced: observations, `eval`, `wait-for`, `sleep`,
   `answer-dialog`, `focus`, `close`, browser lifecycle.
-- **Thread gap.** A paced action starts at least 0.4–1.0 s (sampled per action) after its
-  thread's previous paced action finished. Each thread (popup threads included) has its own.
+- **Thread gap.** A paced action on a public site starts at least 0.4–1.0 s (sampled per
+  action) after its thread's previous paced action on a public site finished. Each thread
+  (popup threads included) has its own.
 - **Site slot.** Each site has a next-load time shared by every thread of the bridge.
   - `open`, `new` and `back` take the slot of the site they load (`back`: the current page's
-    site) and push it 2–4 s (sampled) later.
-  - Other paced actions on a page of the site wait for the slot without taking it: a click may
-    load a page, but most clicks don't.
+    site) right before the load starts, after launch and window creation, and push it 2–4 s
+    (sampled) later.
+  - Other paced actions on an open page of the site wait for the slot without taking it: a
+    click may load a page, but most clicks don't. After waking they look again, since a load
+    may have taken the slot meanwhile.
   - Every navigation request the browser sends (click, form submit, redirect hop, popup,
     iframe) pushes the slot of its site to at least 2 s after it.
-- **Wait.** An action waits for the later of its thread gap and its site slot. If that is more
-  than 20 s away, it fails at once with `site_busy`: nothing ran, no slot taken. The client
-  allows 20 s extra transport time on paced calls, so a queued call never ends in
-  `outcome_unknown`.
+- **Wait.** Pacing starts only after the call's own checks (a question blocking the thread, a
+  closed popup thread, bad arguments) and Chrome's launch, so a refused call waits for nothing
+  and takes no slot. All of a call's waits end within 20 s of its pacing start; a turn past that
+  fails with `site_busy` before the call acts on the page, taking no slot (at once when the
+  queue already shows it). An `open` that created the thread's window leaves it blank. The
+  client allows 20 s extra transport time on paced calls, so a queued call never ends in
+  `outcome_unknown`. Waiting for a turn does not spend the page-load timeout.
 - **State.** Pacing entries expire once they can no longer delay anything, so renaming or
   closing a thread needs no pacing bookkeeping.
 - `surf-google-search` drops its own pacer: the bridge spaces google.com loads. Its
@@ -96,9 +102,20 @@ so `Thread.open()` loops and parallel threads on one site run unthrottled.
   (`SURF_TEST_LIVE_PATCHRIGHT=1`) pass: they use local pages, which run unpaced.
 - [x] Live check, headless, temp profile: two threads opening example.com at once ended 0.4 s
   and 3.3 s in; a scroll right after waited 2.5 s for the site slot, the next one 0.8 s.
-- [ ] Test agent pass.
-- [ ] Review.
+- [x] Test agent pass (717f4e2).
+- [x] Review round 1 (Gemini 4 Neon): pacing ran at call entry, so refused calls waited and
+  took slots, launch and window creation collapsed queued loads into a burst, a sleeping
+  click never looked again, and local actions set the thread gap. Fixed: pacing runs after
+  the call's checks and launch, loads take their slot in `_load_page`, waits that take no
+  slot loop, one 20 s deadline per call. Live tests pass again (540).
+- [ ] Review round 2.
+- [ ] Final test pass: `tests/surf-agent/test_pacing.py` targets the old `Pacing.turn`.
 
 ## Surprises & Discoveries
+
+- A loop that sleeps and looks again spins forever under a fake sleep that does not move the
+  fake clock; the old pacing tests have one (`sleep_advances=False`), and a full run grew to
+  47 GB before another session killed it. Run tests under `systemd-run --user --scope -p
+  MemoryMax=4G -p MemorySwapMax=0` while they change.
 
 ## Outcomes & Retrospective

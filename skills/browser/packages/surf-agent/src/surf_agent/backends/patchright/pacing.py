@@ -55,10 +55,14 @@ class Pacing:
         self._clock = clock
         self._sample = sample
         self._sleep = sleep
-        # Per thread: when its last paced action ended.
+        # Per thread: when its last paced action on a public site ended.
         self._last_action: dict[str, float] = {}
         # Per site: when its next page load may start.
         self._next_load: dict[str, float] = {}
+        # Per thread with a paced action in flight: when its waits must be over, so no
+        # call waits longer than the client allows for (MAX_PACING_WAIT_S). A thread runs
+        # one call at a time, so this is the action's own.
+        self._deadlines: dict[str, float] = {}
 
     def attach(self, context: Any) -> None:
         # Context-level, so loads no paced call started count too: a click, a form, a
@@ -66,44 +70,82 @@ class Pacing:
         context.on("request", self._on_request)
 
     @contextlib.asynccontextmanager
-    async def turn(self, thread: str, url: str, *, loads: bool) -> AsyncIterator[None]:
-        """Waits for thread's action on url to start, then holds the turn while it runs.
+    async def action(self, thread: str, url: str, *, loads: bool) -> AsyncIterator[None]:
+        """Paces thread's action on url: the page it acts on or, for a load, the page it loads.
 
-        A paced action on a public site starts after the thread's gap and once the site
-        may load again; one that loads a page also takes the site's next load slot. Raises
-        site_busy, having waited for nothing and taken nothing, when the start is more
-        than MAX_PACING_WAIT_S away.
+        On a public site the action starts after the thread's gap. One that loads no page
+        also waits until the site may load again, since it may load one; a load waits for
+        the site's turn in load(), right before it starts. Raises site_busy, taking
+        nothing, once the action could not start within MAX_PACING_WAIT_S.
         """
-        await self._wait(thread, url, loads=loads)
+        site = site_of(url)
+        if site is None:
+            yield
+            return
+        deadline = self._clock() + MAX_PACING_WAIT_S
+        self._deadlines[thread] = deadline
+        try:
+            if loads:
+                # Before the call creates a window it could not load anything into.
+                self._require_turn_by(site, deadline)
+            await self._wait_for_gap(thread)
+            if not loads:
+                await self._wait_for_site(site, deadline, takes_slot=False)
+        except BaseException:
+            del self._deadlines[thread]
+            raise
         try:
             yield
         finally:
+            del self._deadlines[thread]
             now = self._clock()
             self._last_action[thread] = now
             self._expire(now)
 
-    async def _wait(self, thread: str, url: str, *, loads: bool) -> None:
+    async def load(self, thread: str, url: str) -> None:
+        """Waits until url's site may load, right before thread starts loading url, and takes its slot."""
         site = site_of(url)
         if site is None:
             return
+        deadline = self._deadlines.get(thread, self._clock() + MAX_PACING_WAIT_S)
+        await self._wait_for_site(site, deadline, takes_slot=True)
+
+    async def _wait_for_gap(self, thread: str) -> None:
+        last_action = self._last_action.get(thread)
+        if last_action is None:
+            return
+        wait = last_action + self._sample(*ACTION_GAP_S) - self._clock()
+        if wait > 0:
+            await self._sleep(wait)
+
+    async def _wait_for_site(self, site: str, deadline: float, *, takes_slot: bool) -> None:
+        while True:
+            start = self._require_turn_by(site, deadline)
+            now = self._clock()
+            if takes_slot:
+                # Taken before sleeping, so loads of one site queue a slot apart.
+                self._next_load[site] = start + self._sample(*SITE_LOAD_INTERVAL_S)
+            if start <= now:
+                return
+            await self._sleep(start - now)
+            if takes_slot:
+                return
+            # Not holding a slot, it looks again: a load may have taken the site's turn
+            # while it slept.
+
+    def _require_turn_by(self, site: str, deadline: float) -> float:
+        """When site may load next; raises site_busy if that is past deadline."""
         now = self._clock()
         start = max(now, self._next_load.get(site, now))
-        last_action = self._last_action.get(thread)
-        if last_action is not None:
-            start = max(start, last_action + self._sample(*ACTION_GAP_S))
-        if start - now > MAX_PACING_WAIT_S:
+        if start > deadline:
             raise BridgeCodedError(
                 ErrorCode.SITE_BUSY,
-                f"{site} may load its next page in {start - now:.0f}s, past the {MAX_PACING_WAIT_S:g}s "
-                f"a call waits: Surf spaces page loads of one site {SITE_LOAD_INTERVAL_S[0]:g}-"
-                f"{SITE_LOAD_INTERVAL_S[1]:g}s apart across all threads. Nothing ran; retry later, "
-                f"or load {site} from fewer threads at once.",
+                f"{site} may load its next page in {start - now:.1f}s, past the {MAX_PACING_WAIT_S:g}s "
+                f"a call waits for its turn: Surf spaces page loads of one site {SITE_LOAD_INTERVAL_S[0]:g}-"
+                f"{SITE_LOAD_INTERVAL_S[1]:g}s apart across all threads. The call stopped before acting "
+                f"on the page; retry later, or load {site} from fewer threads at once.",
             )
-        if loads:
-            # Taken before sleeping, so threads waiting for one site queue a slot apart.
-            self._next_load[site] = start + self._sample(*SITE_LOAD_INTERVAL_S)
-        if start > now:
-            await self._sleep(start - now)
+        return start
 
     def _on_request(self, request: Any) -> None:
         if not request.is_navigation_request():

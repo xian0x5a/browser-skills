@@ -15,7 +15,7 @@ from threading import Thread
 
 import pytest
 
-from test_patchright_screenshot_zoom import fails_if_still_running_after, launch  # noqa: F401
+from test_patchright_screenshot_zoom import fails_if_still_running_after
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("SURF_TEST_LIVE_PATCHRIGHT") != "1",
@@ -112,7 +112,7 @@ CLOSERS = {
 
 
 @pytest.mark.parametrize("closer", CLOSERS)
-def test_closing_a_thread_page_closes_its_popups_and_leaves_other_threads(launch, site, closer):  # noqa: F811
+def test_closing_a_thread_page_closes_its_popups_and_leaves_other_threads(launch, site, closer):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, f"{closer} with popups"):
         for owner in OWNERS:
@@ -141,7 +141,7 @@ def page_targets(runtime, session) -> list[dict]:
     return [target for target in targets if target["type"] == "page"]
 
 
-def test_closing_right_after_a_popup_opens_closes_the_popup(launch, site):  # noqa: F811
+def test_closing_right_after_a_popup_opens_closes_the_popup(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "close right after popup"):
         runtime.call("open", {"thread": "race", "url": f"{site}/opener.html"})
@@ -165,7 +165,7 @@ def test_closing_right_after_a_popup_opens_closes_the_popup(launch, site):  # no
         assert runtime.finish_response("close") is True, f"bridge kept running; open pages: {open_urls(runtime)}"
 
 
-def test_a_popup_opened_while_the_thread_closes_closes_with_it(launch, site):  # noqa: F811
+def test_a_popup_opened_while_the_thread_closes_closes_with_it(launch, site):
     runtime = launch()
     with fails_if_still_running_after(HUNG_AFTER_S, "popup opened while closing"):
         runtime.call("open", {"thread": "racing", "url": f"{site}/opener.html"})

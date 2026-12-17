@@ -154,6 +154,9 @@ DOCUMENT_READY_SCRIPT = (
 )
 # Between readiness checks that keep failing at once (see _wait_for_document_ready).
 DOCUMENT_READY_RETRY_INTERVAL_S = 0.1
+# Chrome answers Page.stopLoading at once, or refuses it, as for a page frozen in a script;
+# bounded anyway, since a call runs to completion holding its thread's lock.
+STOP_LOADING_TIMEOUT_S = 2.0
 # Chrome's Page.resetNavigationHistory error while a back/forward navigation is pending.
 HISTORY_NAVIGATION_PENDING_MESSAGE = "History cannot be pruned"
 # The windowless launch relies on Patchright skipping its first-page wait; if a
@@ -848,9 +851,7 @@ class PatchrightRuntime:
             return slot
         return await self._new_page(thread)
 
-    async def _new_page(
-        self, thread: str, url: str | None = None, load_timeout_ms: int = PAGE_LOAD_TIMEOUT_MS
-    ) -> PageSlot:
+    async def _new_page(self, thread: str, url: str | None = None, load_timeout_ms: int | None = None) -> PageSlot:
         if self._is_popup_thread(thread):
             # A new window would not be the popup: it would have lost window.opener.
             raise self._closed_popup_thread_error(thread)
@@ -879,7 +880,10 @@ class PatchrightRuntime:
             # appears before that navigation commits, so the page came back without its URL
             # or content, and under Patchright 1.60 never left about:blank (issue #38).
             await self._load_page(
-                page, f"open {url}", lambda: page.goto(url, wait_until="domcontentloaded", timeout=0), load_timeout_ms
+                page,
+                f"open {url}",
+                lambda: page.goto(url, wait_until="domcontentloaded", timeout=0),
+                PAGE_LOAD_TIMEOUT_MS if load_timeout_ms is None else load_timeout_ms,
             )
             await self._forget_blank_history_entry(page)
         return slot
@@ -897,18 +901,27 @@ class PatchrightRuntime:
             async with asyncio.timeout(timeout_ms / 1000):
                 await self._maybe_await(navigate())
         except TimeoutError:
-            await self._stop_loading(page)
+            if await self._stop_loading(page):
+                outcome = "so Surf stopped loading it: the thread shows what had loaded, or the page before if nothing had"
+            else:
+                outcome = "and Chrome would not stop loading it: it may still be loading"
             raise BridgeCodedError(
                 ErrorCode.ACTION_TIMEOUT,
-                f"{call}: the page has not loaded in {timeout_ms}ms, so Surf stopped loading it: the thread shows "
-                "what had loaded, or the page before if nothing had. To wait longer, give open() a larger timeout_ms",
+                f"{call}: the page has not loaded in {timeout_ms}ms, {outcome}. "
+                "open(url, timeout_ms=...) waits longer for a slow site",
             ) from None
 
-    async def _stop_loading(self, page: Any) -> None:
-        # Never detached: detaching a page session hangs on a busy renderer (issue #53), as a
-        # page can be when its load times out; the session ends when the page closes.
-        session = await self._maybe_await(self._context().new_cdp_session(page))
-        await self._maybe_await(session.send("Page.stopLoading"))
+    async def _stop_loading(self, page: Any) -> bool:
+        """Stop page's load, as a browser's stop button does; False when Chrome would not or did not answer."""
+        try:
+            async with asyncio.timeout(STOP_LOADING_TIMEOUT_S):
+                # Never detached: detaching a page session hangs on a busy renderer (issue #53),
+                # as a page can be when its load times out; the session ends when the page closes.
+                session = await self._maybe_await(self._context().new_cdp_session(page))
+                await self._maybe_await(session.send("Page.stopLoading"))
+        except (PlaywrightError, TimeoutError):
+            return False
+        return True
 
     async def _adopt_if_popup(self, page: Any) -> None:
         """Give a popup to the thread whose page opened it, directly or through other tabs, as a popup thread (docs/adr/0012)."""

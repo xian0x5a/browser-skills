@@ -4,7 +4,7 @@ status: accepted
 
 # Run the launchers under `uv run` and reuse its interpreter
 
-The launchers were started as `python3 run.py`, and the runtime command each one built pinned `--python 3.11`. That made the system `python3` a second prerequisite: one older than 3.10 crashed while parsing the launcher, such as the 3.9 that Apple's Command Line Tools ship. Both launchers now carry inline script metadata (PEP 723) with `requires-python = ">=3.11"` and run as `uv run run.py`. uv picks their interpreter the way it does for any script: it ignores the caller's project, active virtualenv and `.python-version`, and honours `UV_PYTHON`. The runtime command then passes that interpreter (`sys.executable`) to its own `uv run --python`, so the user's code runs on it too.
+The launchers were started as `python3 run.py`, and the runtime command each one built pinned `--python 3.11`. That made the system `python3` a second prerequisite: one older than 3.10 crashed while parsing the launcher, such as the 3.9 that Apple's Command Line Tools ship. Both launchers now carry inline script metadata (PEP 723) with `requires-python = ">=3.11"` and run as `uv run run.py`. uv picks their interpreter the way it does for any script: one that satisfies `requires-python`, passing over an older one named by an active virtualenv or `.python-version`, and honouring `UV_PYTHON`. The runtime command then passes that interpreter (`sys.executable`) to its own `uv run --python`, so the user's code runs on it too.
 
 ## Considered options
 
@@ -16,5 +16,6 @@ The launchers were started as `python3 run.py`, and the runtime command each one
 ## Consequences
 
 - Each launcher's `requires-python` must match the runtime packages' own, because the runtime runs on the interpreter the header selects.
-- The runtime runs on the newest suitable Python uv finds, while the development environment tests on 3.11.
+- The runtime runs on whichever suitable Python uv picks, which varies by machine and, through uv's cached script environment, stays with the first run's pick. The development environment tests on 3.11.
+- The launcher's own `uv run` reads uv configuration like any script run, so a project's `required-version` can stop it; the runtime command keeps `--no-config`.
 - A `UV_PYTHON` older than 3.11 still wins; uv warns that it is incompatible with the script's requirement, and the launcher then fails.

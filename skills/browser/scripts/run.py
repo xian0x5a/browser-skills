@@ -3,9 +3,10 @@
 # dependencies = []
 # ///
 # This metadata makes `uv run run.py` treat the file as a standalone script: uv
-# ignores the caller's project, active virtualenv and .python-version, and picks an
-# interpreter that satisfies requires-python. The runtime command below reuses that
-# interpreter, so requires-python must match the runtime packages' own.
+# skips the caller's project and picks an interpreter that satisfies
+# requires-python, passing over an older one named by an active virtualenv or
+# .python-version. The runtime command below reuses that interpreter, so
+# requires-python must match the runtime packages' own.
 """Run ordinary Python with the Surf runtime this skill ships."""
 
 import json
@@ -66,7 +67,9 @@ def uv_python_command(requirements: list[str]) -> list[str] | None:
     It runs plain `python`, which carries no metadata for uv to choose an
     interpreter from, so it reuses the one uv chose for this launcher.
     """
-    uv = shutil.which("uv")
+    # `uv run` exports its own path as UV, so a launcher started by a uv that is
+    # not on PATH still finds it.
+    uv = shutil.which("uv") or os.environ.get("UV")
     if uv is None:
         print("Surf requires uv: https://docs.astral.sh/uv/getting-started/installation/",
               file=sys.stderr)

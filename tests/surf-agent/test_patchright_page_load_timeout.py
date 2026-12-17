@@ -39,6 +39,7 @@ class StallingSite:
 
     def __init__(self) -> None:
         self.stall: str | None = None
+        self.stall_only_first = False
         self.release = threading.Event()
         self.target_requests = 0
         self.first_target_request = threading.Event()
@@ -47,11 +48,14 @@ class StallingSite:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
+                request_num = 0
                 if self.path == "/target":
                     with site._lock:
                         site.target_requests += 1
+                        request_num = site.target_requests
                         site.first_target_request.set()
-                stall = site.stall if self.path == "/target" else None
+                should_stall = self.path == "/target" and (not site.stall_only_first or request_num == 1)
+                stall = site.stall if should_stall else None
                 if stall == "headers":
                     site.release.wait(STALL_LIMIT_S)
                 self.send_response(200)
@@ -285,6 +289,58 @@ def test_open_reopened_after_mid_load_close_shares_one_page_load_timeout(runtime
     state = json.loads(call_bounded(runtime, "state", {"thread": "main"}))
     assert state["open"] is True
     assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "document.readyState"})) != "loading"
+
+
+@live_only
+def test_open_reopens_when_page_closes_before_response_headers(runtime, site) -> None:
+    target_url = f"{site.url}/target"
+    timeout_ms = 5_000
+    close_after_s = 1.0
+    bound_s = timeout_ms / 1000 + SLACK_S
+    # Keep a second window open so closing "main" does not tear down the whole browser context.
+    runtime.call("open", {"thread": "keepalive", "url": f"{site.url}/start"})
+    runtime.call("open", {"thread": "main", "url": f"{site.url}/start"})
+    first_page = runtime.pages["main"].page
+    site.stall = "headers"
+    site.stall_only_first = True
+
+    closed = False
+
+    async def close_before_headers() -> None:
+        nonlocal closed
+        while not site.first_target_request.is_set():
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(close_after_s)
+        await first_page.close()
+        closed = True
+
+    async def open_while_closing() -> str:
+        closer = asyncio.create_task(close_before_headers())
+        try:
+            return await asyncio.wait_for(
+                runtime.call_async("open", {"thread": "main", "url": target_url, "timeoutMs": timeout_ms}),
+                bound_s,
+            )
+        finally:
+            closer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await closer
+
+    try:
+        result = runtime._run(open_while_closing())
+    except TimeoutError:
+        pytest.fail(f"open was still waiting {bound_s:g}s after the call, past the {timeout_ms}ms page-load timeout")
+
+    assert result == f"opened {target_url}\n"
+    assert closed, "initial page was not closed before response headers"
+    assert site.target_requests == 2
+
+    state = json.loads(call_bounded(runtime, "state", {"thread": "main"}))
+    assert state["open"] is True
+    assert state["url"] == target_url
+    assert state["title"] == "Page"
+    assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "location.href"})) == target_url
+    assert call_bounded(runtime, "text", {"thread": "main"}).strip() == "Page body"
 
 
 def test_open_does_not_reload_when_page_load_timeout_is_exhausted_before_reopen(tmp_path) -> None:

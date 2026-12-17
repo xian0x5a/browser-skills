@@ -103,6 +103,30 @@ def test_runtime_command_reuses_launcher_interpreter(tmp_path):
     assert python_option(json.loads(result.stdout)) == sys.executable
 
 
+def test_leaves_installed_browser_skill_unmodified(tmp_path):
+    skills = tmp_path / "skills"
+    launcher = install_skills(skills, "browser", "google-search")
+    browser_skill = skills / "browser"
+    before = sorted(p.relative_to(browser_skill) for p in browser_skill.rglob("*"))
+
+    stub_dir = tmp_path / "stub-uv"
+    stub_dir.mkdir()
+    write_stub_uv(stub_dir)
+
+    env = {**os.environ, "PATH": str(stub_dir)}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+
+    result = subprocess.run(
+        [sys.executable, str(launcher), "query"],
+        text=True, capture_output=True, cwd=tmp_path,
+        env=env, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    after = sorted(p.relative_to(browser_skill) for p in browser_skill.rglob("*"))
+    assert after == before
+
+
 def test_uv_run_ignores_older_caller_environment(tmp_path):
     launcher = install_skills(tmp_path / "skills", "browser", "google-search")
     working = tmp_path / "unrelated project"

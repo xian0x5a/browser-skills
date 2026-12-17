@@ -779,7 +779,7 @@ def test_answer_dialog_rejects_bad_arguments_before_sending(monkeypatch: pytest.
     assert client.calls == []
 
 
-def test_paced_calls_get_twenty_seconds_more_transport_time_and_other_calls_none() -> None:
+def test_page_loading_calls_get_twenty_seconds_more_transport_time_and_other_calls_none() -> None:
     from surf_agent.backends.base import WaitConditions
     from surf_agent.constants import PAGE_LOAD_TIMEOUT_MS
 
@@ -817,20 +817,20 @@ def test_paced_calls_get_twenty_seconds_more_transport_time_and_other_calls_none
     backend.sleep_ms(1_500)
     backend.wait_for(WaitConditions(text="done", timeout_ms=3_000))
 
-    # Each call keeps the time the bridge holds its response; paced ones add the 20 s
-    # they may wait for their turn.
+    # Each call keeps the time the bridge holds its response; new, open and back add the
+    # 20 s a page load may wait for its site's slot.
     page_load_s = PAGE_LOAD_TIMEOUT_MS / 1000
     assert client.extra_timeouts == {
         "new": page_load_s + 20.0,
         "open": 5.0 + 20.0,
         "back": page_load_s + 20.0,
-        "click": 20.0,
-        "click-at": 20.0,
-        "fill": 20.0,
-        "upload": 20.0,
-        "type": 20.0,
-        "press": 20.0,
-        "scroll": 20.0,
+        "click": 0.0,
+        "click-at": 0.0,
+        "fill": 0.0,
+        "upload": 0.0,
+        "type": 0.0,
+        "press": 0.0,
+        "scroll": 0.0,
         "snapshot": 0.0,
         "text": 0.0,
         "eval": 0.0,

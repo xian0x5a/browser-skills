@@ -31,14 +31,6 @@ class RecordingBrowser:
 
 
 @dataclass
-class RecordingPacer:
-    pauses: int = 0
-
-    def pause(self) -> None:
-        self.pauses += 1
-
-
-@dataclass
 class SequenceBrowser:
     observations: list[SearchPageObservation]
     calls: list[tuple[str, str, str | None]] = field(default_factory=list)
@@ -84,7 +76,6 @@ def test_success_holds_the_serialization_lease_through_cleanup() -> None:
     browser = EventBrowser(SearchPageObservation(kind=SearchPageKind.EXHAUSTED))
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
         coordinator=RecordingCoordinator(),
     )
@@ -112,10 +103,8 @@ def test_one_page_search_returns_structured_results_and_closes_after_output() ->
             next_url="https://www.google.com/search?q=patchright&start=10&num=10",
         )
     )
-    pacer = RecordingPacer()
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=pacer,
         thread_factory=lambda: "surf-google-search-random123",
     )
 
@@ -137,7 +126,6 @@ def test_one_page_search_returns_structured_results_and_closes_after_output() ->
         ],
         "exhausted": False,
     }
-    assert pacer.pauses == 1
     assert browser.calls == [
         (
             "open",
@@ -179,10 +167,8 @@ def test_page_span_follows_google_next_and_preserves_page_local_position_gaps() 
             ),
         ]
     )
-    pacer = RecordingPacer()
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=pacer,
         thread_factory=lambda: "thread-1",
     )
 
@@ -199,7 +185,6 @@ def test_page_span_follows_google_next_and_preserves_page_local_position_gaps() 
         ],
         "exhausted": True,
     }
-    assert pacer.pauses == 2
     assert browser.calls == [
         ("open", "thread-1", "https://www.google.com/search?q=query&start=0&num=10"),
         ("observe", "thread-1", None),
@@ -210,10 +195,6 @@ def test_page_span_follows_google_next_and_preserves_page_local_position_gaps() 
 
 def test_interruption_closes_the_search_thread_and_releases_the_lease() -> None:
     events: list[str] = []
-
-    class InterruptingPacer:
-        def pause(self) -> None:
-            raise KeyboardInterrupt
 
     class Lease:
         def release(self) -> None:
@@ -234,12 +215,14 @@ def test_interruption_closes_the_search_thread_and_releases_the_lease() -> None:
 
     @dataclass
     class Browser(RecordingBrowser):
+        def open(self, thread: str, url: str) -> None:
+            raise KeyboardInterrupt
+
         def close(self, thread: str) -> None:
             events.append(f"close:{thread}")
 
     lifecycle = BrowserSearchLifecycle(
         Browser(SearchPageObservation(kind=SearchPageKind.EXHAUSTED)),
-        pacer=InterruptingPacer(),
         thread_factory=lambda: "thread-1",
         coordinator=Coordinator(),
     )
@@ -288,7 +271,6 @@ def test_two_page_search_preserves_more_than_ten_results_from_the_first_page() -
                 ),
             ]
         ),
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 
@@ -317,7 +299,6 @@ def test_browser_unavailability_returns_terminal_operational_failure() -> None:
     browser = UnavailableBrowser()
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 
@@ -358,7 +339,6 @@ def test_gone_challenge_page_clears_stale_marker_and_searches_normally() -> None
     browser = StaleBrowser(SearchPageObservation(kind=SearchPageKind.EXHAUSTED))
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "new-thread",
         coordinator=StaleCoordinator(),
     )
@@ -410,7 +390,6 @@ def test_resolved_profile_challenge_is_cleared_before_queued_search_runs() -> No
     )
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "queued-thread",
         coordinator=ResolvedCoordinator(),
     )
@@ -452,7 +431,6 @@ def test_blocked_thread_inspection_failure_preserves_the_challenge_state() -> No
 
     lifecycle = BrowserSearchLifecycle(
         UnavailableBrowser(SearchPageObservation(kind=SearchPageKind.EXHAUSTED)),
-        pacer=RecordingPacer(),
         thread_factory=lambda: "unused-thread",
         coordinator=Coordinator(),
     )
@@ -497,10 +475,8 @@ def test_existing_profile_challenge_returns_handoff_without_navigating() -> None
     browser = BlockedBrowser(
         SearchPageObservation(kind=SearchPageKind.HUMAN_INTERVENTION)
     )
-    pacer = RecordingPacer()
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=pacer,
         thread_factory=lambda: "new-thread",
         coordinator=BlockedCoordinator(),
     )
@@ -508,7 +484,6 @@ def test_existing_profile_challenge_returns_handoff_without_navigating() -> None
     outcome = lifecycle.search(SearchRequest(query="queued query"))
 
     assert outcome.to_public_json()["handoff"]["thread"] == "blocked-thread"
-    assert pacer.pauses == 0
     assert events == ["acquire", "state:blocked-thread", "release"]
     assert all(call[0] != "open" for call in browser.calls)
 
@@ -537,7 +512,6 @@ def test_browser_challenge_preserves_thread_and_returns_handoff() -> None:
 
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "challenge-thread",
         coordinator=ChallengeCoordinator(),
     )
@@ -567,7 +541,6 @@ def test_affirmed_no_results_is_a_successful_exhausted_search() -> None:
     )
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 
@@ -592,7 +565,6 @@ def test_non_google_next_destination_fails_closed_and_closes_after_output() -> N
     )
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 
@@ -634,7 +606,6 @@ def test_destination_urls_are_cleaned_before_invocation_scoped_deduplication() -
     )
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 
@@ -670,7 +641,6 @@ def test_google_destination_reaching_the_lifecycle_fails_closed(google_url: str)
     )
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 
@@ -689,7 +659,6 @@ def test_unusable_destination_url_fails_closed() -> None:
     )
     lifecycle = BrowserSearchLifecycle(
         browser,
-        pacer=RecordingPacer(),
         thread_factory=lambda: "thread-1",
     )
 

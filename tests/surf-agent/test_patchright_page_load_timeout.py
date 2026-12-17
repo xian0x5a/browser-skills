@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.metadata
 import json
 import os
 import threading
@@ -12,6 +13,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from packaging.version import Version
 
 from runtime_driver import SyncRuntime
 from surf_agent.backends.bridge_common import BridgeCodedError
@@ -27,11 +29,22 @@ STALL_LIMIT_S = 30.0
 FOLLOW_UP_TIMEOUT_S = 2.0
 
 PAGE = b"<title>Page</title><body>Page body</body>"
+LINK_TO_NO_CONTENT_PAGE = (
+    b'<title>Page</title><body><a id="no-content" href="/no-content">No content</a></body>'
+)
 
 live_only = pytest.mark.skipif(
     os.environ.get("SURF_TEST_LIVE_PATCHRIGHT") != "1",
     reason="requires installed Chrome and Patchright; set SURF_TEST_LIVE_PATCHRIGHT=1",
 )
+
+
+def _patchright_older_than(minimum: str) -> bool:
+    try:
+        installed = importlib.metadata.version("patchright")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return Version(installed) < Version(minimum)
 
 
 class StallingSite:
@@ -43,7 +56,9 @@ class StallingSite:
         self.release = threading.Event()
         self.target_requests = 0
         self.no_content_requests = 0
+        self.other_requests = 0
         self.first_target_request = threading.Event()
+        self.first_no_content_request = threading.Event()
         self._lock = threading.Lock()
         site = self
 
@@ -52,6 +67,7 @@ class StallingSite:
                 if self.path == "/no-content":
                     with site._lock:
                         site.no_content_requests += 1
+                        site.first_no_content_request.set()
                     self.send_response(204)
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
@@ -68,14 +84,24 @@ class StallingSite:
                     site.release.wait(STALL_LIMIT_S)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
-                # Not bfcache-eligible, so back() fetches the page again.
+                # Chrome may still bfcache a no-store page unless cookies change while it is
+                # cached (CacheControlNoStoreCookieModified), so /other mutates a cookie to
+                # ensure back() to /target fetches from the network.
                 self.send_header("Cache-Control", "no-store")
+                if self.path == "/other":
+                    with site._lock:
+                        site.other_requests += 1
+                        cookie_val = site.other_requests
+                    self.send_header("Set-Cookie", f"bfcache-evict={cookie_val}; Path=/")
                 self.end_headers()
                 if stall == "body":
                     # The document never finishes parsing, so DOMContentLoaded never fires.
                     self.wfile.write(b"<title>Stalled</title><body>first chunk")
                     self.wfile.flush()
                     site.release.wait(STALL_LIMIT_S)
+                    return
+                if self.path == "/link-to-no-content":
+                    self.wfile.write(LINK_TO_NO_CONTENT_PAGE)
                     return
                 self.wfile.write(PAGE)
 
@@ -156,7 +182,7 @@ def call_bounded(runtime: SyncRuntime, name: str, args: dict[str, object], timeo
     try:
         return runtime._run(asyncio.wait_for(runtime.call_async(name, args), timeout_s))
     except TimeoutError:
-        pytest.fail(f"{name} did not answer within {timeout_s:g}s after a timed-out load")
+        pytest.fail(f"{name} did not answer within {timeout_s:g}s")
 
 
 @live_only
@@ -377,6 +403,44 @@ def test_open_does_not_reopen_when_navigation_aborts_on_live_page(runtime, site)
     assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "location.href"})) == start_url
     assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "document.title"})) == "Page"
     assert call_bounded(runtime, "text", {"thread": "main"}).strip() == "Page body"
+
+
+@live_only
+@pytest.mark.xfail(
+    _patchright_older_than("1.65"),
+    reason="issue #115: upstream Playwright 1.64 regression (microsoft/playwright#43279), fixed in 1.65",
+    strict=True,
+)
+def test_click_on_no_content_link_returns_promptly_and_keeps_page_title(runtime, site) -> None:
+    page_url = f"{site.url}/link-to-no-content"
+    runtime.call("open", {"thread": "main", "url": page_url})
+
+    result = call_bounded(
+        runtime,
+        "click",
+        {"thread": "main", "uid": "#no-content"},
+        timeout_s=FOLLOW_UP_TIMEOUT_S,
+    )
+    assert result.strip() == "clicked"
+    assert site.first_no_content_request.wait(timeout=FOLLOW_UP_TIMEOUT_S), (
+        f"/no-content was not requested within {FOLLOW_UP_TIMEOUT_S:g}s"
+    )
+    assert site.no_content_requests == 1
+
+    expected_title = json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "document.title"}))
+    assert expected_title == "Page"
+    assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "location.href"})) == page_url
+
+    state = json.loads(call_bounded(runtime, "state", {"thread": "main"}))
+    assert state["open"] is True
+    assert state["url"] == page_url
+    assert state["title"] == expected_title
+
+    listed = json.loads(call_bounded(runtime, "list", {}))
+    entry = next((row for row in listed["pages"] if row["thread"] == "main"), None)
+    assert entry is not None
+    assert entry["url"] == page_url
+    assert entry["title"] == expected_title
 
 
 def test_open_does_not_reload_when_page_load_timeout_is_exhausted_before_reopen(tmp_path) -> None:

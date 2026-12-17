@@ -42,12 +42,20 @@ class StallingSite:
         self.stall_only_first = False
         self.release = threading.Event()
         self.target_requests = 0
+        self.no_content_requests = 0
         self.first_target_request = threading.Event()
         self._lock = threading.Lock()
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
+                if self.path == "/no-content":
+                    with site._lock:
+                        site.no_content_requests += 1
+                    self.send_response(204)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
                 request_num = 0
                 if self.path == "/target":
                     with site._lock:
@@ -340,6 +348,34 @@ def test_open_reopens_when_page_closes_before_response_headers(runtime, site) ->
     assert state["url"] == target_url
     assert state["title"] == "Page"
     assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "location.href"})) == target_url
+    assert call_bounded(runtime, "text", {"thread": "main"}).strip() == "Page body"
+
+
+@live_only
+def test_open_does_not_reopen_when_navigation_aborts_on_live_page(runtime, site) -> None:
+    start_url = f"{site.url}/start"
+    no_content_url = f"{site.url}/no-content"
+    runtime.call("open", {"thread": "main", "url": start_url})
+    before = json.loads(call_bounded(runtime, "state", {"thread": "main"}))
+
+    with pytest.raises(Exception) as raised:
+        call_bounded(
+            runtime,
+            "open",
+            {"thread": "main", "url": no_content_url},
+            timeout_s=PAGE_LOAD_TIMEOUT_MS / 1000 + SLACK_S,
+        )
+
+    assert getattr(raised.value, "code", None) != ErrorCode.PAGE_CLOSED
+    assert getattr(raised.value, "code", None) != ErrorCode.ACTION_TIMEOUT
+    assert site.no_content_requests == 1
+
+    after = json.loads(call_bounded(runtime, "state", {"thread": "main"}))
+    assert after["open"] is True
+    assert after["page_id"] == before["page_id"]
+    assert after["url"] == start_url
+    assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "location.href"})) == start_url
+    assert json.loads(call_bounded(runtime, "eval", {"thread": "main", "code": "document.title"})) == "Page"
     assert call_bounded(runtime, "text", {"thread": "main"}).strip() == "Page body"
 
 

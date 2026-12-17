@@ -1,4 +1,4 @@
-"""open() and back() onto a page that stalls end in action_timeout and leave the thread usable (issues #103, #109)."""
+"""open() and back() onto a page that stalls end in action_timeout and leave the thread usable (issues #103, #109, #110)."""
 from __future__ import annotations
 
 import asyncio
@@ -38,10 +38,17 @@ class StallingSite:
     def __init__(self) -> None:
         self.stall: str | None = None
         self.release = threading.Event()
+        self.target_requests = 0
+        self.first_target_request = threading.Event()
+        self._lock = threading.Lock()
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
+                if self.path == "/target":
+                    with site._lock:
+                        site.target_requests += 1
+                        site.first_target_request.set()
                 stall = site.stall if self.path == "/target" else None
                 if stall == "headers":
                     site.release.wait(STALL_LIMIT_S)
@@ -93,12 +100,13 @@ def runtime(tmp_path, site, monkeypatch) -> Iterator[SyncRuntime]:
 def assert_times_out_as_action_timeout(
     runtime: SyncRuntime, name: str, args: dict[str, object], *, extra_bound_s: float = 0.0
 ) -> BridgeCodedError:
-    bound_s = PAGE_LOAD_TIMEOUT_MS / 1000 + extra_bound_s + SLACK_S
+    timeout_ms = int(args.get("timeoutMs") or PAGE_LOAD_TIMEOUT_MS)
+    bound_s = timeout_ms / 1000 + extra_bound_s + SLACK_S
     with pytest.raises(BridgeCodedError) as raised:
         try:
             runtime._run(asyncio.wait_for(runtime.call_async(name, args), bound_s))
         except TimeoutError:
-            pytest.fail(f"{name} was still waiting {bound_s:g}s after the call, past the {PAGE_LOAD_TIMEOUT_MS}ms page-load timeout")
+            pytest.fail(f"{name} was still waiting {bound_s:g}s after the call, past the {timeout_ms}ms page-load timeout")
     assert raised.value.code == ErrorCode.ACTION_TIMEOUT
     return raised.value
 
@@ -227,3 +235,42 @@ def test_open_on_frozen_page_times_out_with_action_timeout(runtime, site) -> Non
     finally:
         # The spinning renderer never answers a graceful close; closing the page drops the target.
         call_bounded(runtime, "close", {"thread": "frozen"}, timeout_s=5.0)
+
+
+@live_only
+def test_open_reopened_after_mid_load_close_shares_one_page_load_timeout(runtime, site) -> None:
+    timeout_ms = 5_000
+    close_after_s = timeout_ms / 2_000
+    # Keep a second window open so closing "main" does not tear down the whole browser context.
+    runtime.call("open", {"thread": "keepalive", "url": f"{site.url}/start"})
+    runtime.call("open", {"thread": "main", "url": f"{site.url}/start"})
+    first_page = runtime.pages["main"].page
+    loop = runtime._runner.get_loop()
+    site.stall = "body"
+
+    closed = threading.Event()
+    cancel_close = threading.Event()
+
+    def close_mid_load() -> None:
+        if not site.first_target_request.wait(timeout=timeout_ms / 1000):
+            return
+        if cancel_close.wait(timeout=close_after_s):
+            return
+        future = asyncio.run_coroutine_threadsafe(first_page.close(), loop)
+        future.result(timeout=5.0)
+        closed.set()
+
+    closer = threading.Thread(target=close_mid_load, daemon=True)
+    closer.start()
+    try:
+        assert_times_out_as_action_timeout(
+            runtime,
+            "open",
+            {"thread": "main", "url": f"{site.url}/target", "timeoutMs": timeout_ms},
+        )
+    finally:
+        cancel_close.set()
+        closer.join(timeout=5.0)
+
+    assert closed.is_set(), "initial page was not closed mid-load"
+    assert site.target_requests >= 2, "open did not retry in a new window after the page closed"

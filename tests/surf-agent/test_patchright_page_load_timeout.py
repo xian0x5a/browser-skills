@@ -1,7 +1,8 @@
-"""open() and back() onto a page that stalls end in a classified action_timeout (issue #103)."""
+"""open() and back() onto a page that stalls end in action_timeout and leave the thread usable (issues #103, #109)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 from collections.abc import Iterator
@@ -19,6 +20,8 @@ PAGE_LOAD_TIMEOUT_MS = 2_000
 SLACK_S = 1.5
 # The server holds a stalled response for this long at most; teardown releases it sooner.
 STALL_LIMIT_S = 30.0
+# A follow-up call after a timed-out load must answer promptly, not wait for the stalled load.
+FOLLOW_UP_TIMEOUT_S = 2.0
 
 PAGE = b"<title>Page</title><body>Page body</body>"
 
@@ -121,3 +124,53 @@ def test_back_times_out_on_a_stalled_page(runtime, site, stall) -> None:
     site.stall = stall
 
     assert_times_out_as_action_timeout(runtime, "back", {"thread": "main"})
+
+
+def call_bounded(runtime: SyncRuntime, name: str, args: dict[str, object], timeout_s: float = FOLLOW_UP_TIMEOUT_S) -> str:
+    try:
+        return runtime._run(asyncio.wait_for(runtime.call_async(name, args), timeout_s))
+    except TimeoutError:
+        pytest.fail(f"{name} did not answer within {timeout_s:g}s after a timed-out load")
+
+
+@live_only
+@pytest.mark.parametrize("case", ["open_fresh", "open_existing", "back"])
+def test_thread_recovers_after_stalled_page_load_times_out(runtime, site, case) -> None:
+    if case == "open_fresh":
+        thread = "fresh"
+        expected_url = "about:blank"
+        expected_title = ""
+        expected_text = ""
+        site.stall = "headers"
+        assert_times_out_as_action_timeout(runtime, "open", {"thread": thread, "url": f"{site.url}/target"})
+    elif case == "open_existing":
+        thread = "main"
+        expected_url = f"{site.url}/start"
+        expected_title = "Page"
+        expected_text = "Page body"
+        runtime.call("open", {"thread": thread, "url": expected_url})
+        site.stall = "headers"
+        assert_times_out_as_action_timeout(runtime, "open", {"thread": thread, "url": f"{site.url}/target"})
+    else:
+        thread = "main"
+        expected_url = f"{site.url}/other"
+        expected_title = "Page"
+        expected_text = "Page body"
+        runtime.call("open", {"thread": thread, "url": f"{site.url}/target"})
+        runtime.call("open", {"thread": thread, "url": expected_url})
+        site.stall = "headers"
+        assert_times_out_as_action_timeout(runtime, "back", {"thread": thread})
+
+    assert json.loads(call_bounded(runtime, "eval", {"thread": thread, "code": "location.href"})) == expected_url
+    assert call_bounded(runtime, "text", {"thread": thread}).strip() == expected_text
+
+    state = json.loads(call_bounded(runtime, "state", {"thread": thread}))
+    assert state["open"] is True
+    assert state["url"] == expected_url
+    assert state["title"] == expected_title
+
+    listed = json.loads(call_bounded(runtime, "list", {}))
+    entry = next((row for row in listed["pages"] if row["thread"] == thread), None)
+    assert entry is not None
+    assert entry["url"] == expected_url
+    assert entry["title"] == expected_title

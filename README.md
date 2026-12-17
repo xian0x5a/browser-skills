@@ -17,12 +17,12 @@ The browser skill launches ordinary Python files or stdin through `skills/browse
 
 Supported platforms: Linux and macOS. Windows is unsupported.
 
-The launcher requires Python 3 and `uv`, selects Python 3.11, and supplies `surf-agent`, which includes Patchright. Google Chrome must be installed separately. Camoufox is not supported.
+The launcher runs under `uv run`, which picks Python 3.11 or newer and supplies `surf-agent`, which includes Patchright. Google Chrome must be installed separately. Camoufox is not supported.
 
 The browser skill ships its runtime under `skills/browser/packages/`, and the launcher installs it from there. Update the skill to receive runtime updates; no separate Surf runtime installation is needed. Set `BROWSER_SKILL` to the absolute directory containing the installed browser `SKILL.md`, then validate setup:
 
 ```bash
-python3 "$BROWSER_SKILL/scripts/run.py" - <<'PY'
+uv run "$BROWSER_SKILL/scripts/run.py" - <<'PY'
 from surf_agent import Browser
 
 browser = Browser()
@@ -36,7 +36,7 @@ PY
 Google Search runs through `skills/google-search/scripts/run.py`, which installs its package from the browser skill's `packages/`; install and update both skills together. See [setup](skills/google-search/docs/cli.md#setup).
 
 ```bash
-python3 "$GOOGLE_SEARCH_SKILL/scripts/run.py" "latest Patchright documentation"
+uv run "$GOOGLE_SEARCH_SKILL/scripts/run.py" "latest Patchright documentation"
 ```
 
 Follow the [Google Search skill](skills/google-search/SKILL.md) for retrieval and human handoff. Consult its [CLI reference](skills/google-search/docs/cli.md#request-and-output) for pagination, result eligibility, output fields and errors.

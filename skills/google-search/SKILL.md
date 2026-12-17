@@ -12,9 +12,9 @@ Set `GOOGLE_SEARCH_SKILL` to the absolute directory containing this installed `S
 ## Search
 
 ```bash
-python3 "$GOOGLE_SEARCH_SKILL/scripts/run.py" "latest Patchright documentation"
-python3 "$GOOGLE_SEARCH_SKILL/scripts/run.py" --page 2 --page-count 2 "latest Patchright documentation"
-printf 'latest Patchright documentation\n' | python3 "$GOOGLE_SEARCH_SKILL/scripts/run.py" -
+uv run "$GOOGLE_SEARCH_SKILL/scripts/run.py" "latest Patchright documentation"
+uv run "$GOOGLE_SEARCH_SKILL/scripts/run.py" --page 2 --page-count 2 "latest Patchright documentation"
+printf 'latest Patchright documentation\n' | uv run "$GOOGLE_SEARCH_SKILL/scripts/run.py" -
 ```
 
 Read the returned JSON before continuing. On success, use its ordered results and destination URLs for browsing or research. For pagination limits, field meanings, result eligibility, or exit codes, consult the [CLI contract](docs/cli.md#request-and-output).
@@ -26,7 +26,7 @@ A `human_intervention_required` error preserves a browser thread. Tell the user 
 After confirmation, retry the original query and pagination options with `--thread` set to `handoff.thread`. For a default-page search:
 
 ```bash
-python3 "$GOOGLE_SEARCH_SKILL/scripts/run.py" --thread '<thread>' "same query"
+uv run "$GOOGLE_SEARCH_SKILL/scripts/run.py" --thread '<thread>' "same query"
 ```
 
 ## Outcomes

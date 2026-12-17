@@ -1,4 +1,9 @@
-#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+# The browser launcher's header explains this metadata; its runtime command reuses
+# this interpreter, so requires-python must match the runtime packages' own.
 """Run the Google Search CLI with the runtime shipped in the sibling browser skill."""
 
 import importlib.util

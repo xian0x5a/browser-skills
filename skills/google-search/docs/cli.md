@@ -4,7 +4,7 @@ Read this to fix launcher setup, interpret options or output, or focus a preserv
 
 ## Setup
 
-`scripts/run.py` requires Python 3, `uv`, Google Chrome, and the browser skill installed beside this skill. It installs Google Search and `surf-agent` from the browser skill's `packages/`, so both skills always drive the shared browser with the same runtime. Update both skills together to receive runtime updates; there is no separate installation. Arguments, stdin and exit codes pass through unchanged. [Browser skill launcher setup](../../browser/docs/launcher.md) covers `uv` and installation failures.
+`uv run scripts/run.py` requires `uv`, Google Chrome, and the browser skill installed beside this skill. It installs Google Search and `surf-agent` from the browser skill's `packages/`, so both skills always drive the shared browser with the same runtime. Update both skills together to receive runtime updates; there is no separate installation. Arguments, stdin and exit codes pass through unchanged. [Browser skill launcher setup](../../browser/docs/launcher.md) covers `uv` and installation failures.
 
 ## Request and output
 

@@ -1,4 +1,11 @@
-#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+# This metadata makes `uv run run.py` treat the file as a standalone script: uv
+# ignores the caller's project, active virtualenv and .python-version, and picks an
+# interpreter that satisfies requires-python. The runtime command below reuses that
+# interpreter, so requires-python must match the runtime packages' own.
 """Run ordinary Python with the Surf runtime this skill ships."""
 
 import json
@@ -10,13 +17,13 @@ import shutil
 import sys
 
 USAGE = (
-    "Usage: python3 run.py [--with PACKAGES]... [--] FILE|- [script arguments...]\n"
-    "       python3 run.py --new-session [--with PACKAGES]... [--name SLUG] [--ttl SECONDS]"
+    "Usage: uv run run.py [--with PACKAGES]... [--] FILE|- [script arguments...]\n"
+    "       uv run run.py --new-session [--with PACKAGES]... [--name SLUG] [--ttl SECONDS]"
     " [--timeout SECONDS] [--] - [arguments...]\n"
-    "       python3 run.py --session ID [--timeout SECONDS] [--] - [arguments...]\n"
-    "       python3 run.py --session ID --reset\n"
-    "       python3 run.py --kill-session ID\n"
-    "       python3 run.py --list-sessions\n"
+    "       uv run run.py --session ID [--timeout SECONDS] [--] - [arguments...]\n"
+    "       uv run run.py --session ID --reset\n"
+    "       uv run run.py --kill-session ID\n"
+    "       uv run run.py --list-sessions\n"
 )
 
 SESSION_COMMAND = ["-m", "surf_agent.session"]
@@ -54,7 +61,11 @@ def dependency_requirement(distribution: str = "surf-agent") -> str | None:
 
 
 def uv_python_command(requirements: list[str]) -> list[str] | None:
-    """The uv command that runs Python with only these requirements installed."""
+    """The uv command that runs Python with only these requirements installed.
+
+    It runs plain `python`, which carries no metadata for uv to choose an
+    interpreter from, so it reuses the one uv chose for this launcher.
+    """
     uv = shutil.which("uv")
     if uv is None:
         print("Surf requires uv: https://docs.astral.sh/uv/getting-started/installation/",
@@ -62,7 +73,7 @@ def uv_python_command(requirements: list[str]) -> list[str] | None:
         return None
     dependencies = [argument for requirement in requirements for argument in ("--with", requirement)]
     return [
-        uv, "run", "--no-project", "--no-config", "--isolated", "--python", "3.11",
+        uv, "run", "--no-project", "--no-config", "--isolated", "--python", sys.executable,
         *dependencies, "--", "python",
     ]
 

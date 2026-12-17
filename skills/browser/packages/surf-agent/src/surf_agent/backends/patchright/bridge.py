@@ -730,9 +730,8 @@ class PatchrightRuntime:
             await self._maybe_await(slot.page.keyboard.press(str(args.get("key") or "Enter")))
             return "pressed\n"
         if name == "scroll":
+            # _call_async already rejected any other direction, before launch and pacing.
             direction = str(args.get("direction") or "down")
-            if direction not in {"up", "down", "top", "bottom"}:
-                raise RuntimeError("scroll requires direction: up, down, top, or bottom")
             delta = -700 if direction in {"up", "top"} else 700
             if direction == "top":
                 await self._maybe_await(slot.page.evaluate("() => window.scrollTo(0, 0)"))

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import Callable, Protocol
+from typing import Callable
 from uuid import uuid4
 from urllib.parse import urlencode, urlsplit
 
 from surf_agent.runtime import surf_agent_state_dir
-from surf_agent.pacing import Pacer as SurfPacer
 
 from .browser_port import (
     BrowserPagePort,
@@ -29,14 +28,9 @@ GOOGLE_SEARCH_URL = "https://www.google.com/search"
 GOOGLE_PAGE_SIZE = 10
 
 
-class Pacer(Protocol):
-    def pause(self) -> None: ...
-
-
 def create_search_lifecycle() -> BrowserSearchLifecycle:
     return BrowserSearchLifecycle(
         SurfBrowserPagePort(),
-        pacer=SurfPacer.for_name("natural"),
         thread_factory=lambda: f"surf-google-search-{uuid4().hex}",
         coordinator=coordinator_for_profile(
             selected_surf_profile_path(),
@@ -50,12 +44,10 @@ class BrowserSearchLifecycle:
         self,
         browser: BrowserPagePort,
         *,
-        pacer: Pacer,
         thread_factory: Callable[[], str],
         coordinator: SearchCoordinator | None = None,
     ) -> None:
         self._browser = browser
-        self._pacer = pacer
         self._thread_factory = thread_factory
         self._coordinator = coordinator or NoopSearchCoordinator()
 
@@ -144,7 +136,6 @@ class BrowserSearchLifecycle:
         results: list[dict[str, object]] = []
 
         for page_index in range(request.page_count):
-            self._pacer.pause()
             self._browser.open(thread, next_url)
             observation = self._browser.observe(thread)
             visited_pages += 1

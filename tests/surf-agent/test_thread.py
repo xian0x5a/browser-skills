@@ -777,3 +777,65 @@ def test_answer_dialog_rejects_bad_arguments_before_sending(monkeypatch: pytest.
         Thread("research").answer_dialog(accept, prompt_text=prompt_text)  # type: ignore[arg-type]
 
     assert client.calls == []
+
+
+def test_page_loading_calls_get_twenty_seconds_more_transport_time_and_other_calls_none() -> None:
+    from surf_agent.backends.base import WaitConditions
+    from surf_agent.constants import PAGE_LOAD_TIMEOUT_MS
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.extra_timeouts: dict[str, float] = {}
+
+        def call_tool(self, name: str, args: dict[str, object], *, extra_timeout_s: float = 0.0) -> str:
+            self.extra_timeouts[name] = extra_timeout_s
+            return f"{name} ok\n"
+
+    class Agent:
+        thread = "research"
+
+    client = StubClient()
+    backend = LocalBridgeBackend(Agent(), client=client, welcome_url=lambda: "about:blank")
+    backend.client_attr = "stub_client"
+    backend.display_name = "Stub"
+
+    backend.new()
+    backend.open("https://example.com/", timeout_ms=5_000)
+    backend.back()
+    backend.click("e1")
+    backend.click_at(1, 2)
+    backend.fill("e1", "text")
+    backend.upload("e1", ["/tmp/file"])
+    backend.type_text("text")
+    backend.press("Enter")
+    backend.scroll("down")
+    backend.snapshot()
+    backend.text()
+    backend.evaluate("1")
+    backend.focus()
+    backend.answer_dialog(True, None)
+    backend.sleep_ms(1_500)
+    backend.wait_for(WaitConditions(text="done", timeout_ms=3_000))
+
+    # Each call keeps the time the bridge holds its response; new, open and back add the
+    # 20 s a page load may wait for its site's slot.
+    page_load_s = PAGE_LOAD_TIMEOUT_MS / 1000
+    assert client.extra_timeouts == {
+        "new": page_load_s + 20.0,
+        "open": 5.0 + 20.0,
+        "back": page_load_s + 20.0,
+        "click": 0.0,
+        "click-at": 0.0,
+        "fill": 0.0,
+        "upload": 0.0,
+        "type": 0.0,
+        "press": 0.0,
+        "scroll": 0.0,
+        "snapshot": 0.0,
+        "text": 0.0,
+        "eval": 0.0,
+        "focus": 0.0,
+        "answer-dialog": 0.0,
+        "sleep": 1.5,
+        "wait-for": 3.0,
+    }

@@ -15,7 +15,7 @@ Read this to fix launcher setup, interpret options or output, or focus a preserv
 | `--page-count N` | 1–3 consecutive pages; defaults to 1. |
 | `--thread NAME` | Surf thread to use when resuming a preserved handoff. |
 
-Searches sharing a Surf profile serialize with natural pacing. Normal invocations emit one compact JSON object; `--help` prints usage instead.
+Searches sharing a Surf profile run one at a time, and Surf spaces their Google page loads 2–4 s apart, as it does for any site. Normal invocations emit one compact JSON object; `--help` prints usage instead.
 
 Success contains `ok: true`, `query`, `pages` (`start`, `requested`, `visited`), ordered `results`, and `exhausted`. Each result contains `page`, `position`, `title`, `url`, nullable `snippet`, and nullable `displayed_date`.
 

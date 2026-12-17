@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import fnmatch
 import inspect
 import itertools
@@ -19,7 +20,9 @@ from typing import Any, NoReturn
 from ...constants import (
     DEFAULT_PATCHRIGHT_APP_ID,
     DEFAULT_WAIT_TIMEOUT_MS,
+    PACED_COMMANDS,
     PAGE_LOAD_TIMEOUT_MS,
+    PAGE_LOADING_COMMANDS,
     PATCHRIGHT_BACKEND,
     POPUP_THREAD_SEPARATOR,
 )
@@ -29,6 +32,7 @@ from .constants import CONTEXT_RESTART_REQUIRED
 from .launch_args import STARTUP_PAGE_ARG, capture_default_args, profile_launch_args
 from .last_session import forget_last_session
 from .network_capture import NetworkCapture
+from .pacing import Pacing
 from .page_events import PageEvents
 from .saved_zoom import clear_saved_zoom
 from .server import create_bridge_server
@@ -180,6 +184,7 @@ class PatchrightRuntime:
         disk_cache_dir: Path | None = None,
         headless: bool = False,
         app_id: str = DEFAULT_PATCHRIGHT_APP_ID,
+        pacing: Pacing | None = None,
     ) -> None:
         self.profile_dir = profile_dir
         self.disk_cache_dir = disk_cache_dir
@@ -190,6 +195,7 @@ class PatchrightRuntime:
         self.pages: dict[str, PageSlot] = {}
         self.network = NetworkCapture()
         self.page_events = PageEvents(self._thread_holding, self._root_of)
+        self.pacing = pacing or Pacing()
         # Never reset: a runtime launches at most one browser (see _stopping below).
         self._popups = PopupTracker(lambda: self._context().browser.new_browser_cdp_session())
         self._next_page_id = 1
@@ -292,6 +298,17 @@ class PatchrightRuntime:
                 raise
             raise failure from exc
         return output + self.page_events.drain(thread) + self._announce_popups(root)
+
+    def _paced(self, name: str, args: dict[str, Any], thread: str) -> contextlib.AbstractAsyncContextManager[None]:
+        if name not in PACED_COMMANDS:
+            return contextlib.nullcontext()
+        if name in {"new", "open"}:
+            url = str(args.get("url") or BLANK_PAGE_URL)
+        else:
+            # A closed page is replaced by a blank window, which nothing paces.
+            slot = self.pages.get(thread)
+            url = self._page_url(slot.page) if slot and self._page_is_open(slot.page) else BLANK_PAGE_URL
+        return self.pacing.action(thread, url, loads=name in PAGE_LOADING_COMMANDS)
 
     async def _unless_asked(self, thread: str, work: Callable[[], Awaitable[str]]) -> str:
         """work's output, unless a page of thread's family asks a question first: then stop it (issue #97).
@@ -498,6 +515,7 @@ class PatchrightRuntime:
         )
         self.network.attach(self.browser_or_context)
         self.page_events.attach(self.browser_or_context)
+        self.pacing.attach(self.browser_or_context)
         self.browser_or_context.on("page", self._adopt_if_popup)
         self.browser_or_context.on("page", lambda page: page.on("close", self._on_page_closed))
 
@@ -614,6 +632,12 @@ class PatchrightRuntime:
         if name != "focus" and self.page_events.is_blocked(thread):
             raise self.page_events.question_error(thread, "This call did not run: repeat it after answering.")
         await self._start_async()
+        # Paced only now: a call refused above waits for nothing and takes no slot, and the
+        # launch is not counted as waiting time.
+        async with self._paced(name, args, thread):
+            return await self._page_call_async(name, args, thread)
+
+    async def _page_call_async(self, name: str, args: dict[str, Any], thread: str) -> str:
         if name == "new":
             url = str(args.get("url") or BLANK_PAGE_URL)
             slot = await self._new_page(thread, url=url)
@@ -626,6 +650,9 @@ class PatchrightRuntime:
                 slot = await self._new_page(thread, url=url, load_timeout_ms=load_timeout_ms)
                 return self._format_opened(slot.page)
 
+            # Before the load's timer and its capture reset: waiting for the site's turn is
+            # covered by the client's pacing allowance, and a call refused for it changed nothing.
+            await self.pacing.load(url)
             # The load and its reload in a new window share one page-load timeout: the client
             # waits out one per call, then reports outcome_unknown (issue #110).
             load_started = time.monotonic()
@@ -655,6 +682,8 @@ class PatchrightRuntime:
                 await self._maybe_await(slot.page.go_back(wait_until="commit", timeout=0))
                 await self._wait_for_document_ready(slot.page)
 
+            # Paced by the page it leaves: the page it returns to is most often on the same site.
+            await self.pacing.load(self._page_url(slot.page))
             await self._load_page(slot.page, "back", go_back, PAGE_LOAD_TIMEOUT_MS)
             return self._format_opened(slot.page)
         if name == "text":
@@ -896,6 +925,11 @@ class PatchrightRuntime:
             # Navigate here rather than handing the URL to Target.createTarget: the target
             # appears before that navigation commits, so the page came back without its URL
             # or content, and under Patchright 1.60 never left about:blank (issue #38).
+            if load_started is None:
+                # After the window exists, so creating it takes no time from the site's
+                # interval. A reload (load_started given) continues its call's load, which
+                # already had its turn.
+                await self.pacing.load(url)
             await self._load_page(
                 page,
                 f"open {url}",

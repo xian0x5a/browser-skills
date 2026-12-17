@@ -67,7 +67,15 @@ To set up cookie import yourself, add `cookie_source` to Surf's `config.json` (`
 
 ## Window rules
 
-Surf's windows open in the background. On Linux, create a window rule matching app-id / WM_CLASS `surf-agent` (set `SURF_AGENT_APP_ID` to change it) to manage them.
+Surf asks Chrome to open every window in the background, which keeps focus on your app on macOS. On Linux the compositor or window manager decides instead: niri, for one, focuses a new window that opens on the active workspace, whatever Chrome asks. There, only a window rule matching app-id / WM_CLASS `surf-agent` (set `SURF_AGENT_APP_ID` to change it) keeps Surf from taking focus. For niri:
+
+```kdl
+window-rule {
+    // A prefix, so variants such as surf-agent-research match too.
+    match app-id="^surf-agent"
+    open-focused false
+}
+```
 
 ## Develop
 

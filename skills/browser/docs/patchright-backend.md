@@ -33,6 +33,6 @@ Every launch Surf makes, automated or `Browser().open_profile()`, passes `--disa
 
 [Cookie import](cookie-import.md) refreshes configured login state only before starting an inactive profile. Patchright excludes its `--password-store=basic` and `--use-mock-keychain` defaults so imported cookies decrypt with Chrome's real OS password store (Linux) or Keychain (macOS).
 
-Chrome starts without a window and every thread window opens in the background, so Surf does not take focus; `Thread(name).focus()` raises one on request. Thread windows still render while out of view because Patchright emulates focus on every page; Surf never sets Patchright's `focus_control` option, which would turn that off.
+Chrome starts without a window and every thread window opens in the background, which keeps focus on the user's app on macOS. On Linux the compositor decides, and only the user's window rule for app-id `surf-agent` keeps focus there; a Surf started with another `SURF_AGENT_APP_ID` escapes that rule and takes focus. `Thread(name).focus()` raises a window on request. Thread windows still render while out of view because Patchright emulates focus on every page; Surf never sets Patchright's `focus_control` option, which would turn that off.
 
 Closing the final user-visible page requests bridge shutdown after the close response; background workers do not count. Chrome may independently close the persistent context, causing the bridge to exit. Subsequent startup repeats lifecycle checks. Handle interrupted actions through the [recovery workflow](../SKILL.md#recovery).

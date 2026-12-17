@@ -11,14 +11,14 @@ Run Python through `scripts/run.py`. Named browser threads persist between calls
 
 ## Prepare
 
-Set `BROWSER_SKILL` to the absolute directory containing this installed `SKILL.md`, not the working directory. Runs on Linux and macOS; Windows is unsupported. Requires Python 3, `uv`, and Google Chrome; the launcher manages Python dependencies.
+Set `BROWSER_SKILL` to the absolute directory containing this installed `SKILL.md`, not the working directory. Runs on Linux and macOS; Windows is unsupported. Requires `uv` and Google Chrome; uv supplies Python and the launcher's dependencies.
 
 The launcher installs the runtime this skill ships in `packages/`. If it reports that runtime missing, the skill is incorrectly installed; report that instead of working around it. For dependency failures, read [launcher setup](docs/launcher.md).
 
 Run setup once, or after installation changes:
 
 ```bash
-python3 "$BROWSER_SKILL/scripts/run.py" - <<'PY'
+uv run "$BROWSER_SKILL/scripts/run.py" - <<'PY'
 from surf_agent import Browser
 
 browser = Browser()
@@ -41,7 +41,7 @@ Either mode runs the skill's own interpreter, which holds the standard library a
 A session is one Python process kept alive between calls, as in a notebook: each call is a cell. The first cell imports, binds `thread = Thread(name)` and opens the page; every later cell calls the bound `thread` and earlier helpers directly, with no import line. Create the session once and keep its id: `--new-session` prints it as the first stdout output of that call.
 
 ```bash
-python3 "$BROWSER_SKILL/scripts/run.py" --new-session --name research - <<'PY'
+uv run "$BROWSER_SKILL/scripts/run.py" --new-session --name research - <<'PY'
 from surf_agent import Thread
 
 thread = Thread("research")
@@ -53,7 +53,7 @@ PY
 ```
 
 ```bash
-python3 "$BROWSER_SKILL/scripts/run.py" --session research-1f3a9c02 - <<'PY'
+uv run "$BROWSER_SKILL/scripts/run.py" --session research-1f3a9c02 - <<'PY'
 thread.click("@e6")  # ref from the snapshot above; `thread` is still bound
 thread.emit(thread.snapshot())  # a diff against the observation above
 PY
@@ -110,7 +110,7 @@ Actions and observations are silent, except the lines reporting popups, dialogs 
 Pass a Python file or `-` for stdin; subsequent arguments reach `sys.argv`. For large text or JavaScript, read files in Python rather than nesting shell quoting:
 
 ```bash
-python3 "$BROWSER_SKILL/scripts/run.py" /tmp/surf-step.py /tmp/body.txt /tmp/inspect.js
+uv run "$BROWSER_SKILL/scripts/run.py" /tmp/surf-step.py /tmp/body.txt /tmp/inspect.js
 ```
 
 ### Thread API

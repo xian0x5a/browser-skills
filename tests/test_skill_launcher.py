@@ -15,6 +15,12 @@ import zipfile
 import pytest
 
 from surf_agent.processes import iter_process_args
+from tests.launcher_helpers import (
+    assert_uv_run_honours_uv_python,
+    assert_uv_run_ignores_caller_env,
+    python_option,
+    write_stub_uv,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,12 +143,27 @@ def test_uv_dependency_failure_does_not_execute_script(installed_skill):
 def test_missing_uv_explains_installation(installed_skill):
     launcher, working, env = installed_skill
     env["PATH"] = str(working)
+    env.pop("UV", None)
     result = subprocess.run(
         [sys.executable, str(launcher), "-"], input="", text=True, capture_output=True,
         cwd=working, env=env, timeout=10,
     )
     assert result.returncode == 127
     assert "Surf requires uv" in result.stderr
+
+
+def test_uv_env_fallback_is_used_when_uv_is_off_path(installed_skill, tmp_path):
+    launcher, working, env = installed_skill
+    uv_dir = tmp_path / "uv-only"
+    uv_dir.mkdir()
+    stub = write_stub_uv(uv_dir)
+    run_env = {**env, "PATH": str(working), "UV": str(stub)}
+    result = subprocess.run(
+        [sys.executable, str(launcher), "-"], input="", text=True, capture_output=True,
+        cwd=working, env=run_env, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert python_option(json.loads(result.stdout)) == sys.executable
 
 
 @pytest.fixture
@@ -160,18 +181,22 @@ def session_launcher(installed_skill, short_tmp_path):
             os.kill(pid, signal.SIGKILL)
 
 
-def run_session(launcher, working, env, interpreters, *arguments, source=""):
+def run_session(launcher, working, env, interpreters, *arguments, source="", runner=None):
+    command = [*(runner or [sys.executable]), str(launcher), *arguments]
     result = subprocess.run(
-        [sys.executable, str(launcher), *arguments], input=source, text=True,
+        command, input=source, text=True,
         capture_output=True, cwd=working, env=env, timeout=120,
     )
     interpreters.extend(int(pid) for pid in re.findall(r"--- interpreter (\d+) ", result.stderr))
     return result
 
 
-def create_session(launcher, working, env, interpreters, *arguments, source=""):
+def create_session(launcher, working, env, interpreters, *arguments, source="", runner=None):
     """Create a session and return its result together with the reported id."""
-    result = run_session(launcher, working, env, interpreters, "--new-session", *arguments, source=source)
+    result = run_session(
+        launcher, working, env, interpreters, "--new-session", *arguments,
+        source=source, runner=runner,
+    )
     match = re.search(r"^session_id: (\S+)$", result.stdout, re.MULTILINE)
     return result, (match.group(1) if match else None)
 
@@ -459,9 +484,7 @@ def test_launcher_rejects_invalid_session_arguments():
 
 def stub_uv(working: Path, env: dict) -> dict:
     """Stub only the external installer boundary; it reports the arguments it receives."""
-    uv = working / "uv"
-    uv.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
-    uv.chmod(0o755)
+    write_stub_uv(working)
     return {**env, "PATH": str(working)}
 
 
@@ -489,6 +512,93 @@ def test_runtime_requirement_is_the_installed_copys_package_uri(installed_skill)
     package = (launcher.parents[1] / "packages/surf-agent").resolve()
     assert " " in package.as_posix()
     assert f"surf-agent @ {package.as_uri()}" in json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "session_mode"),
+    [
+        (["-"], False),
+        (["--new-session", "-"], True),
+    ],
+    ids=["ordinary", "session"],
+)
+def test_runtime_command_reuses_launcher_interpreter(installed_skill, tmp_path, arguments, session_mode):
+    launcher, working, env = installed_skill
+    stub_dir = tmp_path / "stub-uv"
+    stub_dir.mkdir()
+    write_stub_uv(stub_dir, report_worker=True)
+    result = subprocess.run(
+        [sys.executable, str(launcher), *arguments], input="", text=True, capture_output=True,
+        cwd=working, env={**env, "PATH": str(stub_dir)}, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    captured = json.loads(result.stdout)
+    assert python_option(captured["argv"]) == sys.executable
+    if session_mode:
+        assert python_option(json.loads(captured["worker"])) == sys.executable
+    else:
+        assert captured["worker"] is None
+
+
+def test_uv_run_ignores_older_caller_environment(installed_skill, tmp_path):
+    launcher, working, env = installed_skill
+    assert_uv_run_ignores_caller_env(launcher, ["-"], working, tmp_path, env)
+
+
+def test_uv_run_honours_uv_python(installed_skill, tmp_path):
+    launcher, working, env = installed_skill
+    assert_uv_run_honours_uv_python(launcher, ["-"], working, tmp_path, env)
+
+
+def test_uv_run_executes_ordinary_script_on_chosen_interpreter(installed_skill, tmp_path):
+    real_uv = shutil.which("uv")
+    if real_uv is None:
+        pytest.skip("uv is required")
+    launcher, working, env = installed_skill
+    runner = [real_uv, "run", "--cache-dir", str(tmp_path / "uv-launcher-cache")]
+    result = subprocess.run(
+        [*runner, str(launcher), "-"],
+        input=(
+            "import json, sys\n"
+            "from surf_agent import Thread\n"
+            "print(json.dumps({'thread': Thread.__name__, 'version': list(sys.version_info[:2]),"
+            " 'executable': sys.executable}))\n"
+        ),
+        text=True, capture_output=True, cwd=working, env=env, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed["thread"] == "Thread"
+    assert tuple(observed["version"]) >= (3, 11)
+    assert observed["executable"]
+
+
+def test_uv_run_session_lifecycle_retains_bindings(session_launcher, tmp_path):
+    real_uv = shutil.which("uv")
+    if real_uv is None:
+        pytest.skip("uv is required")
+    launcher, working, env, interpreters = session_launcher
+    runner = [real_uv, "run", "--cache-dir", str(tmp_path / "uv-launcher-cache")]
+    created, session_id = create_session(
+        launcher, working, env, interpreters, "-",
+        source="answer = 41\nprint('ready')", runner=runner,
+    )
+    assert created.returncode == 0, created.stderr
+    assert session_id is not None
+    assert created.stdout == metadata_block(session_id) + "ready\n"
+
+    reused = run_session(
+        launcher, working, env, interpreters, "--session", session_id, "-",
+        source="import sys\nprint(answer + 1, sys.version_info[:2])", runner=runner,
+    )
+    assert reused.returncode == 0, reused.stderr
+    assert reused.stdout.startswith("42 ")
+
+    killed = run_session(
+        launcher, working, env, interpreters, "--kill-session", session_id, runner=runner,
+    )
+    assert killed.returncode == 0, killed.stderr
+    assert f"session {session_id} stopped" in killed.stdout
 
 
 @pytest.mark.parametrize(

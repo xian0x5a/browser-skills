@@ -7,6 +7,13 @@ import shutil
 import subprocess
 import sys
 
+from tests.launcher_helpers import (
+    assert_uv_run_honours_uv_python,
+    assert_uv_run_ignores_caller_env,
+    python_option,
+    write_stub_uv,
+)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,9 +41,7 @@ def test_both_requirements_come_from_the_browser_skill(tmp_path):
     skills = tmp_path / "skill files"
     launcher = install_skills(skills, "browser", "google-search")
     # Stub only the external installer boundary; it reports the arguments it receives.
-    uv = tmp_path / "uv"
-    uv.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
-    uv.chmod(0o755)
+    write_stub_uv(tmp_path)
     result = subprocess.run(
         [sys.executable, str(launcher), "query"],
         text=True, capture_output=True, cwd=tmp_path,
@@ -82,3 +87,33 @@ def test_routes_arguments_to_the_installed_cli(tmp_path):
     output = json.loads(result.stdout)
     assert output["ok"] is False
     assert output["error"]["type"] == "invalid_request"
+
+
+def test_runtime_command_reuses_launcher_interpreter(tmp_path):
+    launcher = install_skills(tmp_path / "skill files", "browser", "google-search")
+    stub_dir = tmp_path / "stub-uv"
+    stub_dir.mkdir()
+    write_stub_uv(stub_dir)
+    result = subprocess.run(
+        [sys.executable, str(launcher), "query"],
+        text=True, capture_output=True, cwd=tmp_path,
+        env={**os.environ, "PATH": str(stub_dir)}, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert python_option(json.loads(result.stdout)) == sys.executable
+
+
+def test_uv_run_ignores_older_caller_environment(tmp_path):
+    launcher = install_skills(tmp_path / "skills", "browser", "google-search")
+    working = tmp_path / "unrelated project"
+    working.mkdir()
+    (working / "pyproject.toml").write_text("invalid TOML [")
+    assert_uv_run_ignores_caller_env(launcher, ["query"], working, tmp_path, os.environ.copy())
+
+
+def test_uv_run_honours_uv_python(tmp_path):
+    launcher = install_skills(tmp_path / "skills", "browser", "google-search")
+    working = tmp_path / "unrelated project"
+    working.mkdir()
+    (working / "pyproject.toml").write_text("invalid TOML [")
+    assert_uv_run_honours_uv_python(launcher, ["query"], working, tmp_path, os.environ.copy())

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import fnmatch
 import inspect
 import itertools
@@ -19,6 +20,7 @@ from typing import Any, NoReturn
 from ...constants import (
     DEFAULT_PATCHRIGHT_APP_ID,
     DEFAULT_WAIT_TIMEOUT_MS,
+    PACED_COMMANDS,
     PAGE_LOAD_TIMEOUT_MS,
     PATCHRIGHT_BACKEND,
     POPUP_THREAD_SEPARATOR,
@@ -29,6 +31,7 @@ from .constants import CONTEXT_RESTART_REQUIRED
 from .launch_args import STARTUP_PAGE_ARG, capture_default_args, profile_launch_args
 from .last_session import forget_last_session
 from .network_capture import NetworkCapture
+from .pacing import Pacing
 from .page_events import PageEvents
 from .saved_zoom import clear_saved_zoom
 from .server import create_bridge_server
@@ -114,6 +117,8 @@ PATCHRIGHT_INCOMPATIBLE_DEFAULT_ARGS = ("--password-store=basic", "--use-mock-ke
 # focus. Thread windows are created later, in the background.
 NO_STARTUP_WINDOW_ARG = "--no-startup-window"
 BLANK_PAGE_URL = "about:blank"
+# Paced commands that load a page, so they take their site's next load slot.
+PAGE_LOADING_COMMANDS = frozenset({"new", "open", "back"})
 # Read-only snapshots and commands that lock the threads they touch themselves.
 COMMANDS_WITHOUT_THREAD_LOCK = frozenset({"list", "state", "close-matching", "rename-thread"})
 # Commands whose output reports an action: one status line, then a line for each thing
@@ -180,6 +185,7 @@ class PatchrightRuntime:
         disk_cache_dir: Path | None = None,
         headless: bool = False,
         app_id: str = DEFAULT_PATCHRIGHT_APP_ID,
+        pacing: Pacing | None = None,
     ) -> None:
         self.profile_dir = profile_dir
         self.disk_cache_dir = disk_cache_dir
@@ -190,6 +196,7 @@ class PatchrightRuntime:
         self.pages: dict[str, PageSlot] = {}
         self.network = NetworkCapture()
         self.page_events = PageEvents(self._thread_holding, self._root_of)
+        self.pacing = pacing or Pacing()
         # Never reset: a runtime launches at most one browser (see _stopping below).
         self._popups = PopupTracker(lambda: self._context().browser.new_browser_cdp_session())
         self._next_page_id = 1
@@ -277,7 +284,8 @@ class PatchrightRuntime:
         root = self._root_of(thread)
 
         async def act() -> str:
-            output = await self._call_async(name, args)
+            async with self._pacing_turn(name, args, thread):
+                output = await self._call_async(name, args)
             await self._wait_for_unsettled_popups(root)
             return output
 
@@ -292,6 +300,18 @@ class PatchrightRuntime:
                 raise
             raise failure from exc
         return output + self.page_events.drain(thread) + self._announce_popups(root)
+
+    def _pacing_turn(self, name: str, args: dict[str, Any], thread: str) -> contextlib.AbstractAsyncContextManager[None]:
+        if name not in PACED_COMMANDS:
+            return contextlib.nullcontext()
+        if name in {"new", "open"}:
+            url = str(args.get("url") or BLANK_PAGE_URL)
+        else:
+            # back() is paced by the page it leaves: the page it returns to is most often
+            # on the same site.
+            slot = self.pages.get(thread)
+            url = self._page_url(slot.page) if slot else BLANK_PAGE_URL
+        return self.pacing.turn(thread, url, loads=name in PAGE_LOADING_COMMANDS)
 
     async def _unless_asked(self, thread: str, work: Callable[[], Awaitable[str]]) -> str:
         """work's output, unless a page of thread's family asks a question first: then stop it (issue #97).
@@ -498,6 +518,7 @@ class PatchrightRuntime:
         )
         self.network.attach(self.browser_or_context)
         self.page_events.attach(self.browser_or_context)
+        self.pacing.attach(self.browser_or_context)
         self.browser_or_context.on("page", self._adopt_if_popup)
         self.browser_or_context.on("page", lambda page: page.on("close", self._on_page_closed))
 

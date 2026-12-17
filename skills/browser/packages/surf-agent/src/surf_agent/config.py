@@ -17,7 +17,7 @@ from .errors import SurfAgentError
 
 # Use tldextract's packaged Public Suffix List snapshot.  Disabling network fetches
 # keeps command behavior deterministic and avoids exposing configured domains.
-_PSL = tldextract.TLDExtract(suffix_list_urls=())
+PUBLIC_SUFFIX_LIST = tldextract.TLDExtract(suffix_list_urls=())
 
 
 # Google's web sign-in is one server-side session shared by every Google site.
@@ -111,6 +111,11 @@ def normalize_host(host_key: str) -> str:
     return host_key.lstrip(".").lower().rstrip(".")
 
 
+def ascii_host(host: str) -> str:
+    """host with each non-ASCII label in its punycode (xn--) form, as Chrome sends it."""
+    return ".".join(label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii") for label in host.split("."))
+
+
 def _within(host: str, domain: str) -> bool:
     return host == domain or host.endswith(f".{domain}")
 
@@ -121,7 +126,7 @@ def is_google_session_host(host: str) -> bool:
     host = normalize_host(host)
     # ICANN suffixes only (tldextract's default), so a private-suffix site such as
     # google.blogspot.com stays an ordinary third-party host.
-    return _PSL(host).domain == _GOOGLE_SESSION_LABEL or any(_within(host, domain) for domain in _GOOGLE_SESSION_DOMAINS)
+    return PUBLIC_SUFFIX_LIST(host).domain == _GOOGLE_SESSION_LABEL or any(_within(host, domain) for domain in _GOOGLE_SESSION_DOMAINS)
 
 
 @dataclass(frozen=True)
@@ -175,9 +180,7 @@ def normalize_domains(values: Iterable[str]) -> tuple[str, ...]:
             raise SurfAgentError(f"invalid cookie domain: {raw!r}", exit_code=2) from exc
         if not value or any(marker in value for marker in (":", "/", "*", "@")) or "://" in raw:
             raise SurfAgentError(f"invalid cookie domain: {raw!r}", exit_code=2)
-        ascii_value = ".".join(
-            label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii") for label in value.split(".")
-        )
+        ascii_value = ascii_host(value)
         try:
             ipaddress.ip_address(ascii_value)
         except ValueError:
@@ -186,7 +189,7 @@ def normalize_domains(values: Iterable[str]) -> tuple[str, ...]:
             raise SurfAgentError(f"cookie domain must not be an IP address or public suffix: {raw!r}", exit_code=2)
         if any(not label or len(label) > 63 or not all(ch.isalnum() or ch == "-" for ch in label) or label.startswith("-") or label.endswith("-") for label in ascii_value.split(".")):
             raise SurfAgentError(f"invalid cookie domain: {raw!r}", exit_code=2)
-        extracted = _PSL(ascii_value)
+        extracted = PUBLIC_SUFFIX_LIST(ascii_value)
         if not extracted.domain or not extracted.suffix:
             raise SurfAgentError(f"cookie domain must not be an IP address or public suffix: {raw!r}", exit_code=2)
         normalized.add(ascii_value)

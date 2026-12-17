@@ -23,3 +23,7 @@ _Avoid_: effect, notification, change
 **Question**:
 A `confirm()` or `prompt()` dialog a **Thread**'s page opens, which Surf keeps open for the agent to answer.
 _Avoid_: modal, pending dialog
+
+**Site**:
+A registrable domain, such as `example.com` with all its subdomains: the unit Surf spaces page loads by, shared by every **Thread**. A private suffix counts as public, so `a.github.io` and `b.github.io` are two sites.
+_Avoid_: host, domain, origin

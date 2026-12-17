@@ -28,9 +28,9 @@ Named ownership handle, not a raw tab selector. Handles for the same name in one
 
 Every method works on a popup thread while its page is open, and `open(url)` navigates the popup. Once the popup has closed, every method but `is_open()`, `close()` and `popups()` raises `page_closed`, as does a call in flight when it closes; the message names the thread's pages still open. A popup thread never reopens, since a new window would have lost `window.opener`.
 
-### `thread.open(url) -> str`
+### `thread.open(url, *, timeout_ms=None) -> str`
 
-Navigation output; creates a window if missing; resets the emission baseline.
+Navigation output; creates a window if missing; resets the emission baseline. Waits up to `timeout_ms` (default 30 s) for the page to reach DOMContentLoaded; past that, it stops loading the page and raises `action_timeout`, leaving the thread on what had loaded, or on the page before when nothing had, ready for its next call. Chrome cannot stop a page frozen in a script; the error then says the page may still be loading. Give a site that is slow to answer a larger `timeout_ms`.
 
 ### `thread.is_open() -> bool`
 
@@ -232,7 +232,7 @@ Closes remembered pages whose thread names match the glob, with the popups and t
 - `not_visible`, `not_enabled`, `not_editable`: Element exists but cannot take the action. Reveal it, wait for it, or target the real control.
   From `click_at`, `not_visible` means the point lies outside the viewport; read it again from a fresh viewport screenshot.
 - `intercepted`: Another element covers the target; the message names it (often a cookie banner or modal). Dismiss it first.
-- `action_timeout`: Element looked actionable but the action did not finish, or the page `open()`, `back()` or `answer_dialog()` led to has not loaded in time (30 s for `open()` and `back()`) and may still be loading. Snapshot before retrying.
+- `action_timeout`: Element looked actionable but the action did not finish, or the page `open()`, `back()` or `answer_dialog()` led to has not loaded in time. `open()` and `back()` then stop loading it (after 30 s, or `open()`'s `timeout_ms`), so the thread shows what had loaded, or the page before, unless the message says the page may still be loading, as after `answer_dialog()`. Snapshot before retrying.
 - `wait_timeout`: A `wait()` condition never held; the message shows what the page showed.
 - `page_closed`: The page closed during the call. Inspect with `is_open()` before reopening. A popup thread never reopens; the message names its thread's pages still open.
 - `page_zoomed`: From `screenshot()`: the page's browser zoom is not 100%, so the image would show the wrong area. Surf clears saved zoom when it starts Chrome, so someone changed zoom during the session: for this site, or Chrome's default in Settings. Ask them to press Ctrl+0 (Cmd+0 on macOS) in the window, or set Settings > Appearance > Page zoom to 100% if that does not help. Otherwise call `browser.stop_bridge()`, which closes every thread, and reopen the page.

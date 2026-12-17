@@ -42,10 +42,18 @@ class Thread:
         self.name = safe_thread_name(name)
         self._agent = _create_agent(self.name)
 
-    def open(self, url: str) -> str:
-        """Navigate this thread's page to *url* and return backend output."""
+    def open(self, url: str, *, timeout_ms: int | None = None) -> str:
+        """Navigate this thread's page to *url* and return backend output.
+
+        ``timeout_ms`` bounds the wait for the page to load; None selects the backend default.
+        """
+        if timeout_ms is not None:
+            if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int):
+                raise TypeError("open timeout_ms must be an int")
+            if timeout_ms <= 0:
+                raise ValueError("open timeout_ms must be positive")
         _baselines.pop(self.name, None)
-        return self._reported(lambda: self._agent.browser_backend.open(url))
+        return self._reported(lambda: self._agent.browser_backend.open(url, timeout_ms))
 
     def is_open(self) -> bool:
         """Return managed-open state without starting a backend.

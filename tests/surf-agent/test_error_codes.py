@@ -180,6 +180,25 @@ def test_wait_rejects_ambiguous_or_empty_conditions(local_thread, args, kwargs, 
     assert client.calls == []
 
 
+@pytest.mark.parametrize(
+    ("timeout_ms", "error"),
+    [
+        (True, TypeError),
+        (1.5, TypeError),
+        ("100", TypeError),
+        (0, ValueError),
+        (-1, ValueError),
+    ],
+)
+def test_open_rejects_invalid_timeout_ms(local_thread, timeout_ms, error) -> None:
+    thread, client = local_thread
+
+    with pytest.raises(error):
+        thread.open("https://example.test/", timeout_ms=timeout_ms)
+
+    assert client.calls == []
+
+
 def test_text_target_reaches_the_bridge(local_thread) -> None:
     thread, client = local_thread
 
@@ -194,9 +213,11 @@ def test_text_target_reaches_the_bridge(local_thread) -> None:
 
 class TimeoutRecordingClient:
     def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, object]]] = []
         self.extra_timeout_s: list[float] = []
 
     def call_tool(self, name: str, args: dict[str, object], *, extra_timeout_s: float = 0.0) -> str:
+        self.calls.append((name, args))
         self.extra_timeout_s.append(extra_timeout_s)
         return f"{name} ok\n"
 
@@ -215,3 +236,18 @@ def test_navigation_transport_timeout_covers_the_page_load_wait(navigate) -> Non
 
     # The bridge holds the response for up to the page-load wait; transport must outlast it.
     assert client.extra_timeout_s and client.extra_timeout_s[0] >= PAGE_LOAD_TIMEOUT_MS / 1000
+
+
+def test_open_timeout_ms_reaches_the_bridge_and_extends_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TimeoutRecordingClient()
+    agent = SimpleNamespace(thread="research", stub_client=client)
+    backend = LocalBridgeBackend(agent, client=client, welcome_url=lambda: "about:blank")
+    backend.client_attr = "stub_client"
+    backend.display_name = "Stub"
+    agent.browser_backend = backend
+    monkeypatch.setattr("surf_agent.thread._create_agent", lambda _name: agent)
+
+    Thread("research").open("https://example.test/", timeout_ms=45_000)
+
+    assert client.calls == [("open", {"thread": "research", "url": "https://example.test/", "timeoutMs": 45_000})]
+    assert client.extra_timeout_s and client.extra_timeout_s[0] >= 45.0

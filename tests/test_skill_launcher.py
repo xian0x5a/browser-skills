@@ -492,6 +492,127 @@ def test_runtime_requirement_is_the_installed_copys_package_uri(installed_skill)
 
 
 @pytest.mark.parametrize(
+    ("arguments", "session_mode"),
+    [
+        (["-"], False),
+        (["--new-session", "-"], True),
+    ],
+    ids=["ordinary", "session"],
+)
+def test_runtime_command_reuses_launcher_interpreter(installed_skill, tmp_path, arguments, session_mode):
+    launcher, working, env = installed_skill
+    stub_dir = tmp_path / "stub-uv"
+    stub_dir.mkdir()
+    uv = stub_dir / "uv"
+    uv.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "print(json.dumps({'argv': sys.argv[1:], 'worker': os.environ.get('SURF_SESSION_WORKER_COMMAND')}))\n"
+    )
+    uv.chmod(0o755)
+    result = subprocess.run(
+        [sys.executable, str(launcher), *arguments], input="", text=True, capture_output=True,
+        cwd=working, env={**env, "PATH": str(stub_dir)}, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    captured = json.loads(result.stdout)
+    package = (launcher.parents[1] / "packages/surf-agent").resolve()
+    expected_prefix = [
+        "run", "--no-project", "--no-config", "--isolated",
+        "--python", sys.executable,
+        "--with", f"surf-agent @ {package.as_uri()}",
+        "--", "python",
+    ]
+    assert captured["argv"][:len(expected_prefix)] == expected_prefix
+    if session_mode:
+        assert json.loads(captured["worker"]) == [
+            str(uv), *expected_prefix, "-m", "surf_agent.session", "worker",
+        ]
+    else:
+        assert captured["worker"] is None
+
+
+def find_uv_python(real_uv: str, spec: str) -> str | None:
+    result = subprocess.run(
+        [real_uv, "python", "find", "--no-project", "--no-python-downloads", spec],
+        text=True, capture_output=True, timeout=10,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def interpreter_version(python: str) -> tuple[int, int]:
+    result = subprocess.run(
+        [python, "-c", "import json, sys; print(json.dumps(list(sys.version_info[:2])))"],
+        check=True, text=True, capture_output=True, timeout=10,
+    )
+    major, minor = json.loads(result.stdout)
+    return (major, minor)
+
+
+@pytest.mark.parametrize(
+    "override_uv_python",
+    [False, True],
+    ids=["ignores_caller_env", "honours_uv_python"],
+)
+def test_uv_run_selects_interpreter_from_script_metadata(installed_skill, tmp_path, override_uv_python):
+    real_uv = shutil.which("uv")
+    if real_uv is None:
+        pytest.skip("uv is required")
+    old_python = next((p for spec in ("3.9", "3.10") if (p := find_uv_python(real_uv, spec))), None)
+    if old_python is None:
+        pytest.skip("requires an installed Python <3.11")
+    old_major, old_minor = interpreter_version(old_python)
+
+    launcher, working, env = installed_skill
+    venv_dir = tmp_path / "old-venv"
+    subprocess.run(
+        [real_uv, "venv", "--no-project", "--no-python-downloads", "--python", old_python, str(venv_dir)],
+        check=True, text=True, capture_output=True, timeout=30,
+    )
+    (working / ".python-version").write_text(f"{old_major}.{old_minor}\n")
+
+    stub_dir = tmp_path / "stub-uv"
+    stub_dir.mkdir()
+    stub_uv(stub_dir, env)
+
+    run_env = {
+        **env,
+        "PATH": os.pathsep.join([str(stub_dir), str(venv_dir / "bin"), env.get("PATH", "")]),
+        "VIRTUAL_ENV": str(venv_dir),
+        "UV_PYTHON_DOWNLOADS": "never",
+    }
+    run_env.pop("UV_PYTHON", None)
+
+    expected_version = None
+    if override_uv_python:
+        target = next(
+            ((spec, p) for spec in ("3.12", "3.13", "3.11") if (p := find_uv_python(real_uv, spec))),
+            None,
+        )
+        if target is None:
+            pytest.skip("requires an installed Python >=3.11")
+        spec, target_python = target
+        run_env["UV_PYTHON"] = spec
+        expected_version = interpreter_version(target_python)
+
+    result = subprocess.run(
+        [real_uv, "run", str(launcher), "-"],
+        input="", text=True, capture_output=True,
+        cwd=working, env=run_env, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    uv_args = json.loads(result.stdout)
+    interpreter = uv_args[uv_args.index("--python") + 1]
+    assert Path(interpreter).is_file(), f"expected an interpreter path, got {interpreter!r}"
+    assert not Path(interpreter).resolve().is_relative_to(venv_dir.resolve())
+    actual_version = interpreter_version(interpreter)
+    if expected_version is not None:
+        assert actual_version == expected_version
+    else:
+        assert actual_version >= (3, 11)
+
+
+@pytest.mark.parametrize(
     ("arguments", "extra_packages"),
     [
         (["--with", "rich", "-"], ["rich"]),
